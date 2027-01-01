@@ -245,12 +245,19 @@ if [[ -z "$PUBLISH" ]]; then
     echo "Keeping the existing public (Funnel) publish; pass --tailnet to switch to tailnet only."
   fi
 fi
+# Another app already on port 443 "/" is replaced only if the user says so (never with --yes).
+REPLACE_ARG=""
+OWNER_443=""
+if [[ -n "$TS" && $PUBLISH != none ]]; then OWNER_443="$(serve_443_state "$TS" "$(switchboard_port)")"; fi
 if [[ -z "$TS" ]]; then
   echo "Skipped: Tailscale is not installed."
 elif [[ $PUBLISH == none ]]; then
   echo "Skipped (--no-publish)."
+elif [[ $OWNER_443 == other* ]] && ! ask "Port 443 on this machine already serves ${OWNER_443#other } (another app). Replace it with the switchboard?" n; then
+  echo "Skipped publishing, so the other app keeps port 443. To publish anyway: scripts/publish.sh --$PUBLISH --replace"
 elif ask "Publish the switchboard on $([[ $PUBLISH == funnel ]] && echo "the public internet" || echo "your tailnet") for Muse (token-protected)?" y; then
-  if scripts/publish.sh "--$PUBLISH"; then
+  if [[ $OWNER_443 == other* ]]; then REPLACE_ARG="--replace"; fi
+  if scripts/publish.sh "--$PUBLISH" ${REPLACE_ARG:+"$REPLACE_ARG"}; then
     DNS="$("$TS" status --json | node -e '
       let s = "";
       process.stdin.on("data", (d) => (s += d)).on("end", () => console.log(JSON.parse(s).Self.DNSName.replace(/\.$/, "")));

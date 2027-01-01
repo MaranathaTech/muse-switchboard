@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, stat, writeFile } from "node:fs/promises";
-import type { Server } from "node:http";
+import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -101,6 +101,28 @@ describe("fleet hub", () => {
     expect(body.machine).toBe("hub");
     expect(body.projects.map((p: { name: string }) => p.name)).toEqual(["hub-proj"]);
     expect(body.fleet).toMatchObject([{ machine: "worker", projects: [expect.objectContaining({ name: "worker-proj" })] }]);
+  });
+
+  it("checks the worker's name and URL before reading the token or sending anything", async () => {
+    const env = { XDG_CONFIG_HOME: await realpath(await mkdtemp(path.join(os.tmpdir(), "sb-cli-fleet-"))), HOME: os.tmpdir() };
+    const seen: string[] = [];
+    const listener = createServer((req, res) => {
+      seen.push(`${req.method} ${req.url} ${req.headers.authorization ?? ""}`);
+      res.statusCode = 401;
+      res.end();
+    });
+    await new Promise<void>((r) => listener.listen(0, "127.0.0.1", r));
+    servers.push(listener);
+    const port = (listener.address() as AddressInfo).port;
+    // 0.0.0.0 reaches this listener, but it is not loopback or tailnet, so plain http would send the token in clear.
+    const lan = await cli(["fleet", "add", "evil", `http://0.0.0.0:${port}/mcp`], env, PEER_TOKEN + "\n");
+    expect(lan.code).not.toBe(0);
+    expect(lan.stderr).toMatch(/url: use https/);
+    const badName = await cli(["fleet", "add", "Bad Name!", `http://127.0.0.1:${port}/mcp`], env, PEER_TOKEN + "\n");
+    expect(badName.code).not.toBe(0);
+    expect(badName.stderr).toMatch(/name:/);
+    expect(seen).toEqual([]);
+    expect(lan.stdout + lan.stderr + badName.stdout + badName.stderr).not.toContain(PEER_TOKEN);
   });
 
   it("adds, lists and removes workers from the command line, testing the token first", async () => {

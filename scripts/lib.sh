@@ -41,37 +41,113 @@ env_value() {
   printf '%s\n' "$v"
 }
 
+# Env values are written double-quoted, so `node --env-file` (launchd) keeps a "#" in a path, as systemd
+# does. Neither reader unescapes \" or \\ the same way, so '"', '\' and control characters are refused.
+# Node does the check and the writing; readers (env_value, systemd, node) strip the quotes.
+ENV_VALUE_CHECK='
+  const bad = (key, value) => /[\u0000-\u001f\u007f"\\]/.test(value)
+    ? key + " must not contain a line break, a control character, a double quote or a backslash" : "";
+'
+
 # Sets KEY=value in the env file: the first line for KEY is replaced in place and any later duplicates are
-# removed (readers take the last line, so a leftover duplicate would win). Values with line breaks are
-# refused. Uses node.
+# removed (readers take the last line, so a leftover duplicate would win).
 set_env_value() {
-  node -e '
+  node -e "$ENV_VALUE_CHECK"'
     const fs = require("fs");
     const [file, key, value] = process.argv.slice(1);
-    if (/[\r\n]/.test(value)) { console.error("set_env_value: " + key + " must not contain a line break"); process.exit(1); }
+    const why = bad(key, value);
+    if (why) { console.error("set_env_value: " + why); process.exit(1); }
+    const line = key + "=\"" + value + "\"";
     const lines = (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "").split("\n").filter((l, i, all) => !(l === "" && i === all.length - 1));
     let done = false;
     const kept = [];
     for (const l of lines) {
       if (!l.startsWith(key + "=")) kept.push(l);
-      else if (!done) { kept.push(key + "=" + value); done = true; }
+      else if (!done) { kept.push(line); done = true; }
     }
-    if (!done) kept.push(key + "=" + value);
+    if (!done) kept.push(line);
     fs.writeFileSync(file, kept.join("\n") + "\n", { mode: 0o600 });
   ' "$ENV_FILE" "$1" "$2"
 }
 
-# current_publish_mode <tailscale bin>: "funnel" if Tailscale currently publishes this machine on the
-# internet, otherwise "tailnet".
-current_publish_mode() {
+# write_new_env_file <token>: the first env file, 0600, from the installer's settings (ALLOWED_ROOTS and
+# the SWITCHBOARD_* opt-ins in the environment, PATH from this shell). Nothing is written if a value is unsafe.
+write_new_env_file() {
+  (
+    umask 077
+    node -e "$ENV_VALUE_CHECK"'
+      const fs = require("fs");
+      const [file, token, roots, write, memories, browser, autoUpdate, path] = process.argv.slice(1);
+      const values = [
+        ["SWITCHBOARD_TOKEN", token], ["SWITCHBOARD_HOST", "127.0.0.1"], ["SWITCHBOARD_PORT", "8790"],
+        ["ALLOWED_ROOTS", roots], ["SWITCHBOARD_ALLOW_WRITE", write], ["SWITCHBOARD_MEMORIES", memories],
+        ["SWITCHBOARD_BROWSER", browser], ["SWITCHBOARD_AUTO_UPDATE", autoUpdate],
+      ];
+      for (const [k, v] of [...values, ["PATH", path]]) {
+        const why = bad(k, v);
+        if (why) { console.error("write_new_env_file: " + why); process.exit(1); }
+      }
+      const q = ([k, v]) => k + "=\"" + v + "\"";
+      fs.writeFileSync(file, [
+        ...values.map(q),
+        "# Services start with a minimal PATH. This is the PATH of the shell that ran the installer,",
+        "# so every AI CLI you can run here is visible to the service. (On macOS the launchd agent",
+        "# carries PATH itself; this line is ignored there.)",
+        q(["PATH", path]),
+      ].join("\n") + "\n", { mode: 0o600, flag: "wx" });
+    ' "$ENV_FILE" "$1" "${ALLOWED_ROOTS:-$HOME}" "${SWITCHBOARD_ALLOW_WRITE:-0}" "${SWITCHBOARD_MEMORIES:-0}" \
+      "${SWITCHBOARD_BROWSER:-off}" "${SWITCHBOARD_AUTO_UPDATE:-1}" "$PATH"
+  )
+}
+
+# switchboard_port: the port the service listens on (SWITCHBOARD_PORT, else the env file, else 8790).
+switchboard_port() {
+  local p="${SWITCHBOARD_PORT:-$(env_value SWITCHBOARD_PORT)}"
+  printf '%s\n' "${p:-8790}"
+}
+
+# serve_443_state <tailscale bin> <port>: who owns this machine's HTTPS port 443 "/" handler.
+#   none | ours | ours-funnel | other <proxy>
+# Other ports (another app's :8443 Funnel, say) are not ours and never count.
+serve_443_state() {
   "$1" serve status --json 2>/dev/null | node -e '
+    const port = process.argv[1];
     let s = "";
     process.stdin.on("data", (d) => (s += d)).on("end", () => {
-      let on = false;
-      try { on = Object.values(JSON.parse(s).AllowFunnel || {}).some(Boolean); } catch {}
-      console.log(on ? "funnel" : "tailnet");
+      let j = {};
+      try { j = JSON.parse(s) || {}; } catch {}
+      const ours = new RegExp("^(https?://)?(127\\.0\\.0\\.1|localhost|\\[::1\\]):" + port + "/?$");
+      let state = "none";
+      for (const [hostPort, site] of Object.entries(j.Web || {})) {
+        if (!hostPort.endsWith(":443")) continue;
+        const h = ((site || {}).Handlers || {})["/"];
+        if (!h) continue;
+        const target = h.Proxy || h.Path || h.Text || "a non-proxy handler";
+        if (h.Proxy && ours.test(h.Proxy)) { state = (j.AllowFunnel || {})[hostPort] ? "ours-funnel" : "ours"; break; }
+        state = "other " + target;
+      }
+      console.log(state);
     });
-  '
+  ' "$2"
+}
+
+# current_publish_mode <tailscale bin> [port]: "funnel" if Tailscale publishes this switchboard (443 "/"
+# proxying to its port, with Funnel on) on the internet, otherwise "tailnet".
+current_publish_mode() {
+  if [[ "$(serve_443_state "$1" "${2:-$(switchboard_port)}")" == ours-funnel ]]; then echo funnel; else echo tailnet; fi
+}
+
+# unpublish_switchboard <tailscale bin> <port>: turns off Funnel and Serve on 443, only when 443 "/" is
+# this switchboard. Never `serve reset`, which would also remove other apps' config.
+unpublish_switchboard() {
+  local state
+  state="$(serve_443_state "$1" "$2")"
+  case "$state" in
+    ours-funnel) "$1" funnel --https=443 off >/dev/null 2>&1 || true; "$1" serve --https=443 off >/dev/null 2>&1 || true; echo "Unpublished (Funnel and Serve on 443 turned off)." ;;
+    ours) "$1" serve --https=443 off >/dev/null 2>&1 || true; echo "Unpublished (Serve on 443 turned off)." ;;
+    other*) echo "Port 443 serves another app (${state#other }), so it was left alone." ;;
+    *) ;;
+  esac
 }
 
 # Vendor-installed CLIs, one per line: bin|label|install command. Empty command = not installable here.

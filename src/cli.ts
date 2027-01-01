@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import os from "node:os";
 import { createInterface } from "node:readline/promises";
 import { Fleet } from "./fleet/fleet.js";
-import { fleetFile, readFleet, writeFleet } from "./fleet/store.js";
+import { checkPeerAddress, fleetFile, readFleet, writeFleet } from "./fleet/store.js";
 import { buildApp, createCliInvoker } from "./app.js";
 import { defaultStateDir, loadConfig, loadProviderConfig } from "./config.js";
 import { createHttpServer } from "./mcp/httpServer.js";
@@ -266,6 +266,7 @@ async function fleetCommand([sub, name, url]: string[]): Promise<void> {
     return;
   }
   if (sub === "add" && name && url) {
+    checkPeerAddress(name, url);
     const token = await readSecret(`SWITCHBOARD_TOKEN of ${name} (from its ~/.config/muse-switchboard/env; input hidden): `);
     const peer = { name, url, token };
     const [status] = await show([peer]);

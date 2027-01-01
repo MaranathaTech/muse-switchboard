@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,6 +61,21 @@ describe("service templates", () => {
     expect(unit).toContain("EnvironmentFile=/x/50%%/env");
   });
 
+  it("refuses control characters that would add unit lines or split plist arguments", async () => {
+    const out = path.join(await tmp(), "unit.service");
+    await expect(
+      run(process.execPath, [RENDER, UNIT, out, "--systemd", "NODE=/usr/bin/node", "APP_DIR=/srv/sb", "ENV_FILE=/home/u/x\nExecStartPre=/bin/touch /tmp/pwn"]),
+    ).rejects.toThrow(/ENV_FILE must not contain control characters/);
+    await expect(readFile(out)).rejects.toThrow();
+    const plist = path.join(await tmp(), "agent.plist");
+    await expect(
+      run(process.execPath, [RENDER, PLIST, plist, "--xml", "LABEL=l", "PROGRAM_ARGS=/opt/node\n/app\rx/dist/cli.js", "PATH=/bin", "APP_DIR=/app", "LOG_FILE=/l"]),
+    ).rejects.toThrow(/PROGRAM_ARGS must not contain control characters/);
+    await expect(
+      run(process.execPath, [RENDER, PLIST, plist, "--xml", "LABEL=l", "PROGRAM_ARGS=/opt/node", "PATH=/bin", "APP_DIR=/a\nb", "LOG_FILE=/l"]),
+    ).rejects.toThrow(/APP_DIR must not contain control characters/);
+  });
+
   it("refuses to leave a placeholder unfilled", async () => {
     const out = path.join(await tmp(), "unit.service");
     await expect(run(process.execPath, [RENDER, UNIT, out, "--systemd", "NODE=/usr/bin/node", "ENV_FILE=/e"])).rejects.toThrow(/Unfilled placeholder @APP_DIR@/);
@@ -96,7 +111,7 @@ describe("scripts/lib.sh", () => {
     await sh("set_env_value ALLOWED_ROOTS '/new/a,/new b'", env);
     await sh("set_env_value SWITCHBOARD_ALLOW_WRITE 1", env);
     expect(await readFile(file, "utf8")).toBe(
-      "SWITCHBOARD_TOKEN=abc\nALLOWED_ROOTS=/new/a,/new b\n# comment\nSWITCHBOARD_ALLOW_WRITE=1\n",
+      'SWITCHBOARD_TOKEN=abc\nALLOWED_ROOTS="/new/a,/new b"\n# comment\nSWITCHBOARD_ALLOW_WRITE="1"\n',
     );
   });
 
@@ -107,22 +122,84 @@ describe("scripts/lib.sh", () => {
     await writeFile(file, 'SWITCHBOARD_ALLOW_WRITE=0\nOTHER=1\nSWITCHBOARD_ALLOW_WRITE=1\nSWITCHBOARD_PORT="8791"\n');
     const env = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home };
     await sh("set_env_value SWITCHBOARD_ALLOW_WRITE 0", env);
-    expect(await readFile(file, "utf8")).toBe('SWITCHBOARD_ALLOW_WRITE=0\nOTHER=1\nSWITCHBOARD_PORT="8791"\n');
+    expect(await readFile(file, "utf8")).toBe('SWITCHBOARD_ALLOW_WRITE="0"\nOTHER=1\nSWITCHBOARD_PORT="8791"\n');
     await expect(sh('set_env_value OTHER "$(printf "a\\nEVIL=1")"', env)).rejects.toThrow(/line break/);
     expect(await sh("env_value SWITCHBOARD_PORT", env)).toBe("8791");
   });
 
-  it("detects whether Tailscale currently publishes on the internet", async () => {
+  // Serve status JSON for this machine: which port-443 "/" handler proxies where, and which hosts have Funnel on.
+  const serveStatus = (web: Record<string, string>, funnel: string[] = []) =>
+    JSON.stringify({
+      Web: Object.fromEntries(Object.entries(web).map(([hp, proxy]) => [hp, { Handlers: { "/": { Proxy: proxy } } }])),
+      AllowFunnel: Object.fromEntries(funnel.map((hp) => [hp, true])),
+    });
+
+  it("detects whether Tailscale publishes this switchboard (443, our port) on the internet", async () => {
     const dir = await tmp();
     const fake = path.join(dir, "tailscale");
-    const mode = async (json: string) => {
+    const mode = async (json: string, port = "8790") => {
       await writeFile(fake, `#!/bin/sh\necho '${json}'\n`);
       await chmod(fake, 0o755);
-      return sh(`current_publish_mode "${fake}"`, { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: dir });
+      return sh(`current_publish_mode "${fake}" ${port}`, { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: dir });
     };
-    expect(await mode('{"AllowFunnel":{"box:443":true}}')).toBe("funnel");
-    expect(await mode('{"TCP":{"443":{}}}')).toBe("tailnet");
+    expect(await mode(serveStatus({ "box.ts.net:443": "http://127.0.0.1:8790" }, ["box.ts.net:443"]))).toBe("funnel");
+    expect(await mode(serveStatus({ "box.ts.net:443": "http://localhost:8790" }, ["box.ts.net:443"]))).toBe("funnel");
+    // Another app's Funnel (another port, or 443 for another backend) is not ours to keep on.
+    expect(await mode(serveStatus({ "box.ts.net:8443": "http://127.0.0.1:3000" }, ["box.ts.net:8443"]))).toBe("tailnet");
+    expect(await mode(serveStatus({ "box.ts.net:443": "http://127.0.0.1:3000" }, ["box.ts.net:443"]))).toBe("tailnet");
+    expect(await mode(serveStatus({ "box.ts.net:443": "http://127.0.0.1:8790" }, ["box.ts.net:443"]), "8791")).toBe("tailnet");
+    expect(await mode(serveStatus({ "box.ts.net:443": "http://127.0.0.1:8790" }))).toBe("tailnet");
+    expect(await mode('{"AllowFunnel":{"box:443":true}}')).toBe("tailnet");
     expect(await mode("not json")).toBe("tailnet");
+  });
+
+  it("says who owns port 443's / handler", async () => {
+    const dir = await tmp();
+    const fake = path.join(dir, "tailscale");
+    const owner = async (json: string) => {
+      await writeFile(fake, `#!/bin/sh\necho '${json}'\n`);
+      await chmod(fake, 0o755);
+      return sh(`serve_443_state "${fake}" 8790`, { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: dir });
+    };
+    expect(await owner("{}")).toBe("none");
+    expect(await owner(serveStatus({ "box.ts.net:8443": "http://127.0.0.1:3000" }, ["box.ts.net:8443"]))).toBe("none");
+    expect(await owner(serveStatus({ "box.ts.net:443": "http://127.0.0.1:8790" }))).toBe("ours");
+    expect(await owner(serveStatus({ "box.ts.net:443": "http://127.0.0.1:8790" }, ["box.ts.net:443"]))).toBe("ours-funnel");
+    expect(await owner(serveStatus({ "box.ts.net:443": "http://127.0.0.1:3000" }))).toBe("other http://127.0.0.1:3000");
+  });
+
+  it("writes env values double-quoted so node --env-file keeps a # in a path, and refuses characters no reader agrees on", async () => {
+    const home = await tmp();
+    const file = path.join(home, ".config/muse-switchboard/env");
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, "SWITCHBOARD_TOKEN=abc\nALLOWED_ROOTS=/old\n");
+    const env = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home };
+    await sh("set_env_value ALLOWED_ROOTS '/Users/x/work/#client,/Users/x/C# proj'", env);
+    expect(await readFile(file, "utf8")).toBe('SWITCHBOARD_TOKEN=abc\nALLOWED_ROOTS="/Users/x/work/#client,/Users/x/C# proj"\n');
+    expect(await sh("env_value ALLOWED_ROOTS", env)).toBe("/Users/x/work/#client,/Users/x/C# proj");
+    expect(await sh("env_value SWITCHBOARD_TOKEN", env)).toBe("abc");
+    const viaNode = await run(process.execPath, [`--env-file=${file}`, "-e", "console.log(process.env.ALLOWED_ROOTS)"], { env: {} });
+    expect(viaNode.stdout.trim()).toBe("/Users/x/work/#client,/Users/x/C# proj");
+    for (const bad of ['a"b', "a\\\\b", "a\tb"]) await expect(sh(`set_env_value OTHER "$(printf '${bad}')"`, env)).rejects.toThrow(/must not contain/);
+  });
+
+  it("writes a new env file with every value quoted, or nothing when a value is unsafe", async () => {
+    const home = await tmp();
+    const file = path.join(home, ".config/muse-switchboard/env");
+    await mkdir(path.dirname(file), { recursive: true });
+    const env = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home };
+    await sh(`ALLOWED_ROOTS='/w/#c' write_new_env_file ${"t".repeat(64)}`, env);
+    const text = await readFile(file, "utf8");
+    expect(text).toContain(`SWITCHBOARD_TOKEN="${"t".repeat(64)}"`);
+    expect(text).toContain('ALLOWED_ROOTS="/w/#c"');
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    const viaNode = await run(process.execPath, [`--env-file=${file}`, "-e", "console.log(process.env.ALLOWED_ROOTS, process.env.SWITCHBOARD_PORT)"], { env: {} });
+    expect(viaNode.stdout.trim()).toBe("/w/#c 8790");
+    const home2 = await tmp();
+    const file2 = path.join(home2, ".config/muse-switchboard/env");
+    await mkdir(path.dirname(file2), { recursive: true });
+    await expect(sh(`ALLOWED_ROOTS='/w/"x' write_new_env_file ${"t".repeat(64)}`, { ...env, HOME: home2 })).rejects.toThrow(/must not contain/);
+    await expect(stat(file2)).rejects.toThrow();
   });
 
   it("reads single values from the env file without sourcing it", async () => {
@@ -135,17 +212,33 @@ describe("scripts/lib.sh", () => {
 });
 
 describe("scripts/publish.sh", () => {
-  // A fake tailscale CLI that logs its arguments and reports Funnel as on or off.
-  async function fakeTailscale(funnelStaysOn = false) {
+  // A fake tailscale CLI that logs its arguments and keeps a small serve state in files:
+  // web443 (the proxy on 443 "/"), funnel443 (Funnel on for 443) and extra (another app's :8443 Funnel).
+  async function fakeTailscale(opts: { funnelStaysOn?: boolean; other443?: string; other8443?: boolean } = {}) {
     const dir = await tmp();
     const bin = path.join(dir, "tailscale");
     const log = path.join(dir, "calls.log");
+    if (opts.other443) await writeFile(path.join(dir, "web443"), opts.other443);
+    if (opts.funnelStaysOn) await writeFile(path.join(dir, "sticky"), "1");
     await writeFile(
       bin,
       `#!/bin/sh
+D="${dir}"
 echo "$*" >> "${log}"
 case "$*" in
-  "serve status --json") if [ -n "${funnelStaysOn ? "1" : ""}" ] || grep -q '^funnel --bg' "${log}"; then echo '{"AllowFunnel":{"box.ts.net:443":true}}'; else echo '{}'; fi ;;
+  "serve --bg "*) printf '%s' "$3" > "$D/web443" ;;
+  "funnel --bg "*) printf '%s' "$3" > "$D/web443"; echo 1 > "$D/funnel443" ;;
+  "funnel --https=443 off") [ -f "$D/sticky" ] || rm -f "$D/funnel443" ;;
+  "serve --https=443 off") rm -f "$D/web443" "$D/funnel443" ;;
+  "serve status --json")
+    W=""; F=""
+    [ -f "$D/web443" ] && W="\\"box.ts.net:443\\":{\\"Handlers\\":{\\"/\\":{\\"Proxy\\":\\"$(cat "$D/web443")\\"}}}"
+    [ -f "$D/funnel443" ] && F="\\"box.ts.net:443\\":true"
+    if [ -n "${opts.other8443 ? "1" : ""}" ]; then
+      W="$W\${W:+,}\\"box.ts.net:8443\\":{\\"Handlers\\":{\\"/\\":{\\"Proxy\\":\\"http://127.0.0.1:3000\\"}}}"
+      F="$F\${F:+,}\\"box.ts.net:8443\\":true"
+    fi
+    echo "{\\"Web\\":{$W},\\"AllowFunnel\\":{$F}}" ;;
   "status --json") echo '{"Self":{"DNSName":"box.example.ts.net."}}' ;;
 esac
 `,
@@ -168,16 +261,19 @@ esac
     run("/bin/bash", [PUBLISH, ...args], {
       env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: ts.dir, TAILSCALE_BIN: ts.bin, SWITCHBOARD_PORT: String(port) },
     });
+  const calls = async (ts: { log: string }) => (await readFile(ts.log, "utf8")).trim().split("\n");
 
   it("publishes on the tailnet only by default and never turns Funnel on", async () => {
     const ts = await fakeTailscale();
     const { stdout } = await withHealth((port) => publish([], ts, port));
-    const calls = (await readFile(ts.log, "utf8")).trim().split("\n");
-    expect(calls).toContain("funnel --https=443 off");
-    expect(calls.some((c) => /^serve --bg http:\/\/127\.0\.0\.1:\d+$/.test(c))).toBe(true);
-    expect(calls.some((c) => c.startsWith("funnel --bg"))).toBe(false);
+    const c = await calls(ts);
+    expect(c).toContain("funnel --https=443 off");
+    expect(c.some((x) => /^serve --bg http:\/\/127\.0\.0\.1:\d+$/.test(x))).toBe(true);
+    expect(c.some((x) => x.startsWith("funnel --bg"))).toBe(false);
     expect(stdout).toContain("tailnet only");
     expect(stdout).toContain("https://box.example.ts.net/mcp");
+    expect(stdout).toContain("serve --https=443 off");
+    expect(stdout).not.toContain("serve reset");
   });
 
   it("publishes on the public internet with --funnel", async () => {
@@ -187,9 +283,56 @@ esac
     expect(stdout).toContain("public internet");
   });
 
-  it("fails if Funnel is still on after a tailnet-only publish", async () => {
-    const ts = await fakeTailscale(true);
+  it("fails if Funnel is still on for the switchboard after a tailnet-only publish", async () => {
+    const ts = await fakeTailscale({ funnelStaysOn: true });
+    await writeFile(path.join(ts.dir, "funnel443"), "1");
     await expect(withHealth((port) => publish([], ts, port))).rejects.toThrow(/Funnel is still on/);
+  });
+
+  it("ignores another app's Funnel on another port", async () => {
+    const ts = await fakeTailscale({ other8443: true });
+    const { stdout } = await withHealth((port) => publish([], ts, port));
+    expect(stdout).toContain("tailnet only");
+    expect((await calls(ts)).some((x) => /reset/.test(x))).toBe(false);
+  });
+
+  it("refuses to replace another app's handler on 443 unless asked to", async () => {
+    const ts = await fakeTailscale({ other443: "http://127.0.0.1:3000" });
+    await expect(withHealth((port) => publish([], ts, port))).rejects.toThrow(/already serves http:\/\/127\.0\.0\.1:3000/);
+    expect((await calls(ts)).filter((x) => x !== "serve status --json")).toEqual([]);
+    const { stdout } = await withHealth((port) => publish(["--replace"], ts, port));
+    expect(stdout).toContain("tailnet only");
+  });
+});
+
+describe("unpublishing (scripts/lib.sh unpublish_switchboard)", () => {
+  async function fake(json: string) {
+    const dir = await tmp();
+    const bin = path.join(dir, "tailscale");
+    const log = path.join(dir, "calls.log");
+    await writeFile(bin, `#!/bin/sh\necho "$*" >> "${log}"\n[ "$*" = "serve status --json" ] && echo '${json}'\nexit 0\n`);
+    await chmod(bin, 0o755);
+    return { dir, bin, log };
+  }
+  const unpublish = (ts: { dir: string; bin: string }) =>
+    run("/bin/bash", ["-c", `set -euo pipefail; . "${LIB}"; unpublish_switchboard "${ts.bin}" 8790`], {
+      env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: ts.dir },
+    });
+  const web = (proxy: string, funnel: boolean) =>
+    JSON.stringify({ Web: { "box.ts.net:443": { Handlers: { "/": { Proxy: proxy } } } }, AllowFunnel: funnel ? { "box.ts.net:443": true } : {} });
+
+  it("turns off Funnel and Serve on 443 only when they point at the switchboard, never reset", async () => {
+    const ours = await fake(web("http://127.0.0.1:8790", true));
+    await unpublish(ours);
+    const c = (await readFile(ours.log, "utf8")).trim().split("\n");
+    expect(c).toEqual(["serve status --json", "funnel --https=443 off", "serve --https=443 off"]);
+    const tailnet = await fake(web("http://127.0.0.1:8790", false));
+    await unpublish(tailnet);
+    expect((await readFile(tailnet.log, "utf8")).trim().split("\n")).toEqual(["serve status --json", "serve --https=443 off"]);
+    const other = await fake(web("http://127.0.0.1:3000", true));
+    const { stdout } = await unpublish(other);
+    expect((await readFile(other.log, "utf8")).trim().split("\n")).toEqual(["serve status --json"]);
+    expect(stdout).toMatch(/another app/);
   });
 });
 

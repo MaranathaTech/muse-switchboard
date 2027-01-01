@@ -22,6 +22,16 @@ const values = Object.fromEntries(
   }),
 );
 
+// A control character would start a new unit line (ExecStartPre=…) or split a plist argument. Only
+// PROGRAM_ARGS under --xml uses newlines, as its own separator.
+for (const [key, value] of Object.entries(values)) {
+  const v = xml && key === "PROGRAM_ARGS" ? value.replace(/\n/g, "") : value;
+  if (/[\u0000-\u001f\u007f]/.test(v)) {
+    console.error(`render-template: ${key} must not contain control characters (line breaks, tabs, ...)`);
+    process.exit(1);
+  }
+}
+
 let text = readFileSync(template, "utf8");
 for (const [key, value] of Object.entries(values)) {
   const rendered =

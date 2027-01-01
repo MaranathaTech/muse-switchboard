@@ -30,6 +30,12 @@ const peerSchema = z.object({
   separateAccounts: z.boolean().optional(),
 });
 export type PeerConfig = z.infer<typeof peerSchema>;
+
+/** The name and URL checks alone, so `fleet add` can refuse before it reads the token or sends it anywhere. */
+export function checkPeerAddress(name: string, url: string): void {
+  const parsed = peerSchema.pick({ name: true, url: true }).safeParse({ name, url });
+  if (!parsed.success) throw new Error(`Not added: ${z.prettifyError(parsed.error)}`);
+}
 const fleetSchema = z.array(peerSchema);
 
 export function fleetFile(env: NodeJS.ProcessEnv = process.env): string {

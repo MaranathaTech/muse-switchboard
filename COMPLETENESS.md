@@ -49,7 +49,8 @@ Status of muse-switchboard as of 2026-12-31.
 - `mtcode` provider (the user's kit, headless): probed and answered through the live service.
 - Model discovery (opencode, ollama).
 - `doctor`, `probe`; service install and uninstall for Linux (systemd) and macOS (launchd),
-  publish (tailnet or Funnel) and CLI-install scripts.
+  publish (tailnet or Funnel; only ever port 443's `/` handler, never another app's without `--replace`)
+  and CLI-install scripts. Uninstall unpublishes the switchboard's own 443 handler.
 - CI matrix on Ubuntu and macOS.
 - Unit and integration tests (real processes and the real MCP client).
 

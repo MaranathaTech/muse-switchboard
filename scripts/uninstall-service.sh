@@ -22,4 +22,7 @@ case "$(os_name)" in
     ;;
 esac
 echo "Service removed. Kept $CONF_DIR (token, config) and the quota ledger."
-echo "If it was published: $(tailscale_bin 2>/dev/null || echo tailscale) serve reset"
+# Unpublish only the switchboard's own 443 handler; another app's Serve or Funnel config stays.
+if TS="$(tailscale_bin 2>/dev/null)"; then
+  unpublish_switchboard "$TS" "$(switchboard_port)"
+fi

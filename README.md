@@ -206,8 +206,8 @@ node dist/cli.js fleet list      # worker machines this hub can use (fleet add /
 node dist/cli.js probe           # sends "PONG" through every installed provider
 scripts/install-clis.sh          # npm-installable CLIs
 scripts/install-service.sh       # background service (reads ALLOWED_ROOTS, SWITCHBOARD_ALLOW_WRITE)
-scripts/publish.sh [--funnel]    # prints https://<machine>.<tailnet>.ts.net/mcp
-scripts/uninstall-service.sh     # removes the service (keeps token, config and ledger)
+scripts/publish.sh [--funnel]    # prints https://<machine>.<tailnet>.ts.net/mcp (--replace to take over another app's port 443)
+scripts/uninstall-service.sh     # removes the service and its own 443 Serve/Funnel (keeps token, config and ledger)
 ```
 
 **Tailnet only vs. Funnel.** By default the switchboard is reachable only from devices on your
@@ -215,7 +215,10 @@ tailnet, which is the safer choice when Muse's VM is signed in to your tailnet. 
 with a tailnet policy grant that lets only Muse's node reach this machine on port 443. Use
 `--funnel` only for clients that cannot join the tailnet; the bearer token is then the only
 barrier. Funnel must be allowed for this node in the tailnet policy (the admin console offers to
-add the `funnel` node attribute the first time you run it).
+add the `funnel` node attribute the first time you run it). Publishing only ever touches port 443's
+`/` handler: if another app already serves it, `publish.sh` refuses unless you pass `--replace` (setup
+asks, and never replaces it with `--yes`). Another app's Funnel on another port is left alone and does
+not turn Funnel on for the switchboard.
 
 ### macOS notes
 
@@ -466,7 +469,7 @@ Managing it:
 - **Rotating the token.** Edit the env file, restart the service, and update the token in Muse.
   On Linux run `systemctl --user restart muse-switchboard`. On macOS run
   `launchctl kickstart -k gui/$(id -u)/com.maranathatech.muse-switchboard`.
-- **Unpublishing.** `tailscale serve reset` takes the endpoint offline instantly, tailnet and Funnel alike.
+- **Unpublishing.** `tailscale serve --https=443 off` (plus `tailscale funnel --https=443 off` if Funnel is on) takes the endpoint offline instantly and leaves other apps' Serve config alone; `scripts/uninstall-service.sh` does this for you when 443 points at the switchboard.
 
 ## Development
 

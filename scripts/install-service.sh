@@ -14,6 +14,11 @@ if [[ "$OS" == unsupported ]]; then
   exit 1
 fi
 
+# These paths go into the unit or plist (and the plist's newline-separated argument list).
+case "$NODE$APP_DIR$ENV_FILE" in
+  *[[:cntrl:]]*) echo "The node, checkout or env file path contains a control character (line break, tab); move it to a plain path." >&2; exit 1 ;;
+esac
+
 cd "$APP_DIR"
 if [[ "${SKIP_BUILD:-0}" != 1 ]]; then
   npm ci --no-audit --no-fund
@@ -24,23 +29,9 @@ fi
 mkdir -p "$CONF_DIR"
 chmod 700 "$CONF_DIR"
 if [[ ! -f "$ENV_FILE" ]]; then
-  (
-    umask 077
-    cat > "$ENV_FILE" <<ENV
-SWITCHBOARD_TOKEN=$(node dist/cli.js token)
-SWITCHBOARD_HOST=127.0.0.1
-SWITCHBOARD_PORT=8790
-ALLOWED_ROOTS=${ALLOWED_ROOTS:-$HOME}
-SWITCHBOARD_ALLOW_WRITE=${SWITCHBOARD_ALLOW_WRITE:-0}
-SWITCHBOARD_MEMORIES=${SWITCHBOARD_MEMORIES:-0}
-SWITCHBOARD_BROWSER=${SWITCHBOARD_BROWSER:-off}
-SWITCHBOARD_AUTO_UPDATE=${SWITCHBOARD_AUTO_UPDATE:-1}
-# Services start with a minimal PATH. This is the PATH of the shell that ran the installer,
-# so every AI CLI you can run here is visible to the service. (On macOS the launchd agent
-# carries PATH itself; this line is ignored there.)
-PATH=$PATH
-ENV
-  )
+  NEW_TOKEN="$(node dist/cli.js token)"
+  write_new_env_file "$NEW_TOKEN"
+  unset NEW_TOKEN
   echo "Wrote $ENV_FILE (new token generated)."
 else
   echo "Keeping existing $ENV_FILE."

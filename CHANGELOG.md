@@ -7,6 +7,20 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Security
+- Setup, install and publishing (hardening round 19):
+  - Another app's Funnel (on another port, or 443 for another backend) no longer makes setup publish the
+    switchboard on the internet, and no longer fails a tailnet-only publish. Only port 443's `/` handler
+    proxying to the switchboard's port counts.
+  - `publish.sh` refuses to replace another app's port-443 handler unless given `--replace`; setup asks,
+    and skips publishing with `--yes`.
+  - `fleet add` checks the worker's name and URL before it reads the token, so a plain-http LAN URL
+    never receives the token.
+  - Env values are written double-quoted, so `node --env-file` (the macOS agent) keeps a `#` in a path
+    instead of cutting it (which could widen ALLOWED_ROOTS). Values with `"`, `\` or control characters
+    are refused, since the readers do not agree on escapes.
+  - Service templates refuse control characters in values (a newline could add a unit line).
+  - Uninstall turns off the switchboard's own Serve/Funnel on 443, and never suggests `serve reset`,
+    which would also remove other apps' config.
 - Memories and state files (hardening round 17):
   - Notes-style secrets are redacted: bold or table labels (`**Password:** x`, `| DB password | x |`),
     `→`/`->` and "is"/"was" (`the API token is x`), backtick-quoted values, multiword labels (access
