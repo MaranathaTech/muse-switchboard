@@ -173,6 +173,7 @@ The steps are also available on their own:
 ```sh
 node dist/cli.js doctor          # what is installed, how to sign in, publishing status
 node dist/cli.js login           # sign in to every provider that reports it is signed out
+node dist/cli.js fleet list      # worker machines this hub can use (fleet add / fleet remove)
 node dist/cli.js probe           # sends "PONG" through every installed provider
 scripts/install-clis.sh          # npm-installable CLIs
 scripts/install-service.sh       # background service (reads ALLOWED_ROOTS, SWITCHBOARD_ALLOW_WRITE)
@@ -262,6 +263,7 @@ Environment (`~/.config/muse-switchboard/env` for the service):
 | `SWITCHBOARD_TOKEN` | required | Bearer token, at least 32 characters (`node dist/cli.js token`) |
 | `SWITCHBOARD_HOST` / `SWITCHBOARD_PORT` | `127.0.0.1` / `8790` | Listen address. Keep it on loopback; Tailscale Serve/Funnel proxies to it |
 | `ALLOWED_ROOTS` | `$HOME` | Comma-separated directories `delegate` may work in |
+| `SWITCHBOARD_MACHINE_NAME` | hostname | This machine's name in a fleet |
 | `SWITCHBOARD_BROWSER` | `off` | `headless`, `chrome` or `all`: which browsers `ask` and write-mode `delegate` may drive |
 | `SWITCHBOARD_SELF_UPDATE` | `1` | `0` stops `update_switchboard` from updating (checks still work) |
 | `SWITCHBOARD_BUG_REPORTS` | `1` | `0` stops failed updates from filing a GitHub issue |
@@ -288,6 +290,33 @@ The optional config file ([switchboard.example.json](switchboard.example.json)) 
 
 Vendors change CLI flags often. When a provider starts failing in `probe`, fix its `modes` in the
 config file rather than in code.
+
+### A fleet of machines
+
+One switchboard can be the hub for others, so Muse's work spreads across every spare computer you
+have. Muse connects only to the hub; the other machines run the same switchboard as workers.
+
+1. On each spare machine: `scripts/setup.sh --worker`. It installs everything as usual and
+   prints the `fleet add` command for the hub.
+2. On the hub: `node dist/cli.js fleet add <name> <https://worker.<tailnet>.ts.net/mcp>`. It asks
+   for the worker's `SWITCHBOARD_TOKEN` without echoing it, tests the connection, and saves it to
+   `~/.config/muse-switchboard/fleet.json` (mode 0600). `fleet list` and `fleet remove` manage them.
+
+The hub checks every worker once a minute and routes to its providers as if they were local, as
+`<provider>@<machine>` (for example `ollama@mac-mini:gemma4:12b`):
+
+- **More at once.** Tasks run in parallel on every machine's own CPU, memory and GPU. A worker at
+  its task limit, offline or silent for three minutes is skipped.
+- **Local models everywhere.** Each machine's Ollama models are free extra lanes.
+- **Projects where they are.** `list_projects` includes every machine's projects;
+  `delegate` with `machine` runs there, in that machine's folder. Without `machine`,
+  `delegate` stays on the hub. `ask` can go anywhere unless `machine` pins it.
+- **Quotas stay honest.** The same account on several machines is one quota, so cloud providers
+  share the hub's usage bucket. Local models count per machine. Add `"separateAccounts": true`
+  to a worker in `fleet.json` if it is signed in to different accounts.
+
+Each worker keeps its own settings: write access, browsers and allowed folders are enforced on the
+machine doing the work. Memory sharing stays on the hub.
 
 ### Browsing
 

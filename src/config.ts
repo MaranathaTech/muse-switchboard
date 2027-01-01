@@ -8,6 +8,7 @@ import { BROWSERS, type Browser, type ProviderSpec, type Tier } from "./provider
 import { STRATEGIES, type Strategy } from "./router/router.js";
 import { assertStrongToken } from "./shared/auth.js";
 import { intEnv, listEnv } from "./shared/env.js";
+import { fleetFile } from "./fleet/store.js";
 import { resolveRoots } from "./shared/paths.js";
 import { APP_DIR } from "./shared/version.js";
 
@@ -94,6 +95,10 @@ export interface AppConfig {
   appDir: string;
   /** SWITCHBOARD_SELF_UPDATE: on unless "0". */
   selfUpdate: boolean;
+  /** Workers this hub may send work to (fleet.json, 0600). */
+  fleetFile: string;
+  /** This machine's name in a fleet (SWITCHBOARD_MACHINE_NAME, default the hostname). */
+  machineName: string;
   /** Browsers Muse may ask providers to drive (SWITCHBOARD_BROWSER); none by default. */
   browsers: Browser[];
   maxConcurrent: number;
@@ -198,6 +203,8 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
     appDir: APP_DIR,
     selfUpdate: env.SWITCHBOARD_SELF_UPDATE !== "0",
     browsers: parseBrowsers(env.SWITCHBOARD_BROWSER),
+    fleetFile: fleetFile(env),
+    machineName: (env.SWITCHBOARD_MACHINE_NAME || os.hostname()).toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 40),
     maxConcurrent: intEnv(env, "MAX_CONCURRENT_TASKS", 4, 1),
     askTimeoutMs: intEnv(env, "ASK_TIMEOUT_SECONDS", 300, 1) * 1000,
     attemptTimeoutMs: intEnv(env, "ATTEMPT_TIMEOUT_SECONDS", 90, 1) * 1000,

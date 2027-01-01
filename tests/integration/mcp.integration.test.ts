@@ -33,6 +33,8 @@ async function start(writeProviders: AppConfig["writeProviders"], memorySources:
     appDir: root,
     selfUpdate: true,
     browsers,
+    machineName: "test-hub",
+    fleetFile: path.join(root, "fleet.json"),
     maxConcurrent: 4,
     askTimeoutMs: 20_000,
     attemptTimeoutMs: 5_000,
@@ -334,6 +336,15 @@ describe("memories shared with Muse", () => {
 describe("browser access", () => {
   beforeAll(() => start([], [], ["headless"]));
   afterAll(() => new Promise<void>((r) => server.close(() => r())));
+
+  it("tells a hub what this machine can take: capacity, and each provider's modes, browsers and priority", async () => {
+    const client = await connect();
+    const { body } = await call(client, "switchboard_providers");
+    expect(body.machine).toMatchObject({ name: expect.any(String), version: expect.stringMatching(/^\d+\./), capacity: { running: 0, queued: 0, max: 4 } });
+    const surfer = body.providers.find((p: { id: string }) => p.id === "surfer");
+    expect(surfer).toMatchObject({ modes: ["ask", "agent", "write"], browsers: { headless: ["ask"] }, priority: 98, quotaScope: "provider", tier: "local" });
+    await client.close();
+  });
 
   it("routes a headless browsing ask to a provider that can browse, and refuses Chrome when only headless is on", async () => {
     const client = await connect();

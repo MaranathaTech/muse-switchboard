@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Fleet: a hub switchboard routes work to worker switchboards on other machines over the tailnet.
+  Workers' providers appear as `<provider>@<machine>` lanes, and `delegate`/`ask` take `machine`.
+  `list_projects` and `switchboard_providers` cover the whole fleet. Cloud quotas are shared
+  across machines; local models count per machine. `fleet add|list|remove` manages workers, and
+  `setup.sh --worker` sets one up.
 - Browsing: with `SWITCHBOARD_BROWSER` (`headless`, `chrome` or `all`), `ask` and write-mode
   `delegate` take `browser`. Headless uses the mtcode kit's throwaway browser; `chrome` uses your
   real Chrome through Claude in Chrome or the kit's Chrome tools. `setup.sh` asks (default no) or

@@ -1,0 +1,156 @@
+import { mkdtemp, readFile, stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { Fleet, type PeerCaller } from "../../src/fleet/fleet.js";
+import { readFleet, writeFleet, type PeerConfig } from "../../src/fleet/store.js";
+
+const TOKEN = "t".repeat(40);
+const peer = (over: Partial<PeerConfig> = {}): PeerConfig => ({ name: "mac", url: "http://mac:8790/mcp", token: TOKEN, ...over });
+
+function status(over: { running?: number; max?: number; browsers?: string[] } = {}) {
+  return {
+    machine: { name: "mac", version: "1.0.0", capacity: { running: over.running ?? 0, queued: 0, max: over.max ?? 4 }, browsers: over.browsers ?? ["headless"] },
+    providers: [
+      { id: "claude", tier: "subscription", installed: true, readyNow: true, canWrite: true, modes: ["ask", "agent", "write"], browsers: { chrome: ["ask"] }, priority: 30, quotaScope: "provider", quality: { code: 10, default: 9 }, lanes: [] },
+      {
+        id: "ollama", tier: "local", installed: true, readyNow: true, canWrite: false, modes: ["ask"], browsers: {}, priority: 90, quotaScope: "lane", quality: { default: 4 },
+        lanes: [{ lane: "ollama:gemma4:12b", readyForAsk: true, quality: { default: 4 } }, { lane: "ollama:big:70b", readyForAsk: false, quality: { default: 5 } }],
+      },
+      { id: "codex", tier: "subscription", installed: true, readyNow: false, canWrite: true, modes: ["ask", "agent", "write"], browsers: {}, priority: 20, quotaScope: "provider", quality: { default: 8 }, lanes: [] },
+      { id: "gemini", tier: "subscription", installed: false, readyNow: false, canWrite: false, modes: ["ask"], browsers: {}, priority: 25, quotaScope: "provider", quality: {}, lanes: [] },
+    ],
+  };
+}
+
+function fakePeer(reply: (name: string, args: Record<string, unknown>) => { isError?: boolean; body: unknown }) {
+  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  const caller: PeerCaller = {
+    call: async (name, args) => {
+      calls.push({ name, args });
+      const r = reply(name, args);
+      return { isError: !!r.isError, body: r.body };
+    },
+  };
+  return { caller, calls };
+}
+
+async function fleetWith(reply: Parameters<typeof fakePeer>[0], peers: PeerConfig[] = [peer()], now = () => Date.now()) {
+  const p = fakePeer(reply);
+  const fleet = new Fleet({ peers: async () => peers, client: () => p.caller, now, pollWaitSeconds: 1 });
+  await fleet.refresh();
+  return { fleet, calls: p.calls };
+}
+
+describe("fleet store", () => {
+  it("saves peers privately and reads them back; a missing file is an empty fleet", async () => {
+    const file = path.join(await mkdtemp(path.join(os.tmpdir(), "sb-fleet-")), "fleet.json");
+    expect(await readFleet(file)).toEqual([]);
+    await writeFleet(file, [peer()]);
+    expect(await readFleet(file)).toEqual([peer()]);
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(await readFile(file, "utf8"))).toHaveLength(1);
+  });
+
+  it("rejects bad names, URLs and short tokens", async () => {
+    const file = path.join(await mkdtemp(path.join(os.tmpdir(), "sb-fleet-")), "fleet.json");
+    await expect(writeFleet(file, [peer({ name: "Bad Name" })])).rejects.toThrow(/name/);
+    await expect(writeFleet(file, [peer({ url: "ftp://x" })])).rejects.toThrow(/url/);
+    await expect(writeFleet(file, [peer({ token: "short" })])).rejects.toThrow(/token/);
+  });
+});
+
+describe("Fleet.lanes", () => {
+  it("turns a peer's ready providers into lanes named <id>@<peer>, with its modes, browsers and scores", async () => {
+    const { fleet } = await fleetWith(() => ({ body: status() }));
+    const lanes = fleet.lanes();
+    expect(lanes.map((l) => l.key)).toEqual(["claude@mac", "ollama@mac:gemma4:12b"]);
+    const claude = lanes[0];
+    expect(claude).toMatchObject({ peer: "mac", provider: { id: "claude@mac", tier: "subscription", priority: 30, quality: { code: 10, default: 9 } } });
+    expect(Object.keys(claude.provider.modes)).toEqual(["ask", "agent", "write"]);
+    expect(claude.provider.browser).toBeUndefined();
+    expect(lanes[1].provider.modes.write).toBeUndefined();
+  });
+
+  it("shares a provider's quota with the hub (same account) but keeps local models and separate accounts per machine", async () => {
+    const { fleet } = await fleetWith(() => ({ body: status() }));
+    const [claude, ollama] = fleet.lanes();
+    expect(claude.quotaKey).toBe("claude");
+    expect(ollama.quotaKey).toBe("ollama:gemma4:12b@mac");
+    const separate = await fleetWith(() => ({ body: status() }), [peer({ separateAccounts: true })]);
+    expect(separate.fleet.lanes()[0].quotaKey).toBe("claude@mac");
+  });
+
+  it("offers a peer's browsers only when that peer allows them", async () => {
+    const on = await fleetWith(() => ({ body: status({ browsers: ["chrome"] }) }));
+    expect(on.fleet.lanes()[0].provider.browser).toEqual({ chrome: { ask: [] } });
+  });
+
+  it("drops peers that are unreachable, full, or not heard from recently", async () => {
+    expect((await fleetWith(() => { throw new Error("connect ECONNREFUSED"); })).fleet.lanes()).toEqual([]);
+    expect((await fleetWith(() => ({ body: status({ running: 4, max: 4 }) }))).fleet.lanes()).toEqual([]);
+    let t = Date.now();
+    const stale = await fleetWith(() => ({ body: status() }), [peer()], () => t);
+    t += 10 * 60_000;
+    expect(stale.fleet.lanes()).toEqual([]);
+    const down = await fleetWith(() => { throw new Error("ECONNREFUSED"); });
+    expect(down.fleet.statuses()).toMatchObject([{ name: "mac", online: false, error: expect.stringMatching(/ECONNREFUSED/) }]);
+    expect(JSON.stringify(down.fleet.statuses())).not.toContain(TOKEN);
+  });
+});
+
+describe("Fleet.invoke", () => {
+  const signal = () => new AbortController().signal;
+
+  it("pins the provider and model on the peer and returns its answer", async () => {
+    const { fleet, calls } = await fleetWith((name) =>
+      name === "switchboard_providers"
+        ? { body: status() }
+        : { body: { status: "succeeded", outcome: { ok: true, text: "hi from mac", provider: "ollama", sessionId: "s1" } } },
+    );
+    const lane = fleet.lanes()[1];
+    const r = await fleet.invoke(lane, { mode: "ask", prompt: "q", cwd: "/ignored", task: ["code"] }, signal());
+    expect(r).toEqual({ ok: true, text: "hi from mac", sessionId: "s1" });
+    expect(calls.at(-1)).toEqual({ name: "ask", args: { prompt: "q", provider: "ollama", model: "gemma4:12b", wait_seconds: 1 } });
+  });
+
+  it("sends delegate with the peer's own cwd, mode and session", async () => {
+    const { fleet, calls } = await fleetWith((name) => (name === "switchboard_providers" ? { body: status() } : { body: { status: "succeeded", outcome: { ok: true, text: "done" } } }));
+    await fleet.invoke(fleet.lanes()[0], { mode: "write", prompt: "fix", cwd: "proj", sessionId: "s9", remoteCwd: "proj" }, signal());
+    expect(calls.at(-1)).toEqual({ name: "delegate", args: { prompt: "fix", provider: "claude", mode: "write", cwd: "proj", session_id: "s9", wait_seconds: 1 } });
+  });
+
+  it("waits on a long peer task with get_task", async () => {
+    let polls = 0;
+    const { fleet, calls } = await fleetWith((name) => {
+      if (name === "switchboard_providers") return { body: status() };
+      if (name === "ask") return { body: { task_id: "t1", status: "running" } };
+      polls++;
+      return { body: polls < 2 ? { id: "t1", status: "running" } : { id: "t1", status: "succeeded", outcome: { ok: true, text: "late" } } };
+    });
+    expect(await fleet.invoke(fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, signal())).toMatchObject({ ok: true, text: "late" });
+    expect(calls.filter((c) => c.name === "get_task").map((c) => c.args)).toEqual([{ task_id: "t1", wait_seconds: 1 }, { task_id: "t1", wait_seconds: 1 }]);
+  });
+
+  it("reports the peer's failure kind so the hub can cool the right bucket, and cancels on abort", async () => {
+    const quota = await fleetWith((name) =>
+      name === "switchboard_providers"
+        ? { body: status() }
+        : { body: { status: "succeeded", outcome: { ok: false, error: "usage limit", attempts: [{ lane: "claude", outcome: "quota" }] } } },
+    );
+    expect(await quota.fleet.invoke(quota.fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, signal())).toMatchObject({ ok: false, failure: "quota" });
+
+    const refused = await fleetWith((name) => (name === "switchboard_providers" ? { body: status() } : { isError: true, body: { error: "write mode is disabled" } }));
+    expect(await refused.fleet.invoke(refused.fleet.lanes()[0], { mode: "write", prompt: "q", cwd: "" }, signal())).toMatchObject({ ok: false, failure: "unsupported", error: expect.stringMatching(/mac: write mode is disabled/) });
+
+    const ctl = new AbortController();
+    const slow = await fleetWith((name) => {
+      if (name === "switchboard_providers") return { body: status() };
+      if (name === "ask") return { body: { task_id: "t2", status: "running" } };
+      if (name === "get_task") { ctl.abort(); return { body: { id: "t2", status: "running" } }; }
+      return { body: {} };
+    });
+    expect(await slow.fleet.invoke(slow.fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, ctl.signal)).toMatchObject({ ok: false, failure: "aborted" });
+    expect(slow.calls.at(-1)).toEqual({ name: "cancel_task", args: { task_id: "t2" } });
+  });
+});

@@ -3,6 +3,8 @@ import path from "node:path";
 import type { AppConfig } from "./config.js";
 import { Ledger } from "./ledger/ledger.js";
 import { MemoryIndex } from "./memories/memories.js";
+import { Fleet } from "./fleet/fleet.js";
+import { readFleet } from "./fleet/store.js";
 import { Catalog } from "./providers/catalog.js";
 import { buildCommand, childEnv, interpretProcess, runProcess, type AttemptResult } from "./providers/command.js";
 import { Router, type Invoke } from "./router/router.js";
@@ -35,6 +37,7 @@ export interface App {
   catalog: Catalog;
   ledger: Ledger;
   router: Router;
+  fleet: Fleet;
 }
 
 export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvoker(config.stateDir)): Promise<App> {
@@ -44,10 +47,11 @@ export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvo
   await settings.load();
   const catalog = new Catalog(config.providers);
   await catalog.refresh();
+  const fleet = new Fleet({ peers: () => readFleet(config.fleetFile) });
   const router = new Router({
-    lanes: () => catalog.lanes(),
+    lanes: () => [...catalog.lanes(), ...fleet.lanes()],
     ledger,
-    invoke,
+    invoke: (lane, req, signal) => (lane.peer ? fleet.invoke(lane, req, signal) : invoke(lane, req, signal)),
     tierOrder: config.tierOrder,
     maxAttempts: config.maxAttempts,
     strategy: () => settings.get().strategy,
@@ -59,6 +63,6 @@ export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvo
   await mkdir(scratchDir, { recursive: true, mode: 0o700 });
   const updater = new Updater({ appDir: config.appDir, stateDir: config.stateDir, enabled: config.selfUpdate });
   const memories = new MemoryIndex({ home: config.home, roots: config.roots, sources: config.memorySources });
-  const switchboard = new Switchboard({ ...config, scratchDir }, catalog, ledger, router, settings, tasks, memories, updater);
-  return { switchboard, catalog, ledger, router };
+  const switchboard = new Switchboard({ ...config, scratchDir }, catalog, ledger, router, settings, tasks, memories, updater, fleet);
+  return { switchboard, catalog, ledger, router, fleet };
 }

@@ -11,6 +11,9 @@ export const STRATEGIES: readonly Strategy[] = ["best_fit", "free_first"];
 
 const NEUTRAL_FIT = 5;
 
+/** "claude@mac" -> "claude": a fleet lane counts as its provider for write permissions. */
+const baseId = (id: string) => (id.includes("@") ? id.slice(0, id.lastIndexOf("@")) : id);
+
 /** How well a provider suits the task: mean of its per-tag scores, falling back to its default score. */
 export function fitScore(quality: Record<string, number>, task: string[] | undefined): number {
   const fallback = quality.default ?? NEUTRAL_FIT;
@@ -29,6 +32,10 @@ export interface RouteRequest {
   /** Overrides the switchboard's current default strategy for this request. */
   strategy?: Strategy;
   exclude?: string[];
+  /** Fleet: run only on this machine ("" = this hub). Unset: anywhere. */
+  machine?: string;
+  /** The cwd to send to a fleet peer for delegate (the peer resolves it against its own roots). */
+  remoteCwd?: string;
   /** Drive a browser: only providers with browser args for this mode qualify. */
   browser?: Browser;
   /** When set, only these providers may take the request. */
@@ -106,7 +113,8 @@ export class Router {
       if (req.browser ? !p.browser?.[req.browser]?.[req.mode] : !p.modes[req.mode]) continue;
       if (req.provider && p.id !== req.provider) continue;
       if (req.exclude?.includes(p.id)) continue;
-      if (req.onlyProviders && !req.onlyProviders.includes(p.id)) continue;
+      if (req.onlyProviders && !req.onlyProviders.includes(baseId(p.id))) continue;
+      if (req.machine !== undefined && (lane.peer ?? "") !== req.machine) continue;
       if (req.sessionId && !p.resumeArgs) continue;
       if (req.model) {
         if (lane.model && lane.model !== req.model) continue;

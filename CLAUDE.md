@@ -34,6 +34,8 @@ src/
   router/router.ts    ranking by strategy (best_fit: fit → tier; free_first: tier → fit; then priority → health → LRU) and failover
   tasks/taskStore.ts  in-memory async tasks with long-poll waits
   update/update.ts    check_update (git fetch, behind count, upstream version) and update_switchboard (starts scripts/self-update.sh detached)
+  fleet/store.ts      fleet.json (0600): the workers a hub may use
+  fleet/fleet.ts      Fleet: polls workers' switchboard_providers, turns them into <id>@<peer> lanes, forwards attempts over MCP
   memories/memories.ts read-only index of other tools' memory files (opt-in via SWITCHBOARD_MEMORIES)
   shared/             auth, bin (PATH lookup), env, http, logger, paths (root confinement), redact, tailscale, version
 deploy/               systemd unit and launchd plist templates (@PLACEHOLDER@, rendered by scripts/render-template.mjs)
@@ -56,6 +58,11 @@ scripts/              self-update.sh (backup, ff-merge, ci, build, test, restart
   providers first, in order, ahead of fit and tier. The first request tag with a list decides.
 - **Write access** is `SWITCHBOARD_ALLOW_WRITE`: `1` for all, or a list of provider ids. Write
   requests only route to allowed providers (`RouteRequest.onlyProviders`).
+- **Fleet.** Remote lanes have `Lane.peer`; `buildApp` sends them to `Fleet.invoke`, which pins the
+  provider and model on the worker (`ask`/`delegate`, then `get_task` polling, `cancel_task` on
+  abort). Plain ids never match `<id>@<peer>`, so a worker cannot forward the work again. Cloud
+  tiers share the hub's quota key; local tier or `separateAccounts` get `@peer` keys.
+  `RouteRequest.machine` pins a machine (`""` = the hub); delegate defaults to the hub.
 - **Browsing** is off unless `SWITCHBOARD_BROWSER` is set. `ProviderSpec.browser[headless|chrome][mode]`
   replaces `modes` for a request with `browser`; the router only picks providers that have it.
   `Switchboard.checkBrowser` enforces the setting and refuses read-only agent mode.

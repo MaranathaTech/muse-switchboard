@@ -3,6 +3,8 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import os from "node:os";
 import { createInterface } from "node:readline/promises";
+import { Fleet } from "./fleet/fleet.js";
+import { fleetFile, readFleet, writeFleet } from "./fleet/store.js";
 import { buildApp, createCliInvoker } from "./app.js";
 import { defaultStateDir, loadConfig, loadProviderConfig } from "./config.js";
 import { createHttpServer } from "./mcp/httpServer.js";
@@ -13,6 +15,7 @@ import { tailscaleCli } from "./shared/tailscale.js";
 import { VERSION } from "./shared/version.js";
 
 const CATALOG_REFRESH_MS = 30 * 60_000;
+const FLEET_REFRESH_MS = 60_000;
 const PROBE_TIMEOUT_MS = 120_000;
 const out = (line = ""): void => void process.stdout.write(line + "\n");
 
@@ -24,6 +27,11 @@ async function serve(): Promise<void> {
     app.catalog.refresh().catch((err) => log.error("catalog refresh failed", { error: String(err) }));
   }, CATALOG_REFRESH_MS);
   refresh.unref();
+  void app.fleet.refresh();
+  const fleetRefresh = setInterval(() => {
+    app.fleet.refresh().catch((err) => log.error("fleet refresh failed", { error: String(err) }));
+  }, FLEET_REFRESH_MS);
+  fleetRefresh.unref();
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -177,6 +185,81 @@ async function login(only: string[]): Promise<void> {
   after.forEach(printProbe);
 }
 
+/** Reads a secret from stdin: hidden typing on a terminal, the first line of piped input otherwise. */
+async function readSecret(prompt: string): Promise<string> {
+  const stdin = process.stdin;
+  if (!stdin.isTTY) {
+    let data = "";
+    for await (const chunk of stdin) data += chunk;
+    return data.split("\n")[0].trim();
+  }
+  process.stdout.write(prompt);
+  stdin.setRawMode(true);
+  stdin.resume();
+  stdin.setEncoding("utf8");
+  return new Promise((resolve, reject) => {
+    let value = "";
+    const onData = (ch: string) => {
+      for (const c of ch) {
+        if (c === "\r" || c === "\n") {
+          stdin.setRawMode(false);
+          stdin.pause();
+          stdin.off("data", onData);
+          out();
+          return resolve(value.trim());
+        }
+        if (c === "\u0003") {
+          stdin.setRawMode(false);
+          return reject(new Error("canceled"));
+        }
+        if (c === "\u007f") value = value.slice(0, -1);
+        else value += c;
+      }
+    };
+    stdin.on("data", onData);
+  });
+}
+
+async function fleetCommand([sub, name, url]: string[]): Promise<void> {
+  const file = fleetFile();
+  const peers = await readFleet(file);
+  const show = async (list: typeof peers) => {
+    const fleet = new Fleet({ peers: async () => list });
+    await fleet.refresh();
+    for (const s of fleet.statuses()) {
+      out(`${s.name.padEnd(16)} ${s.online ? "online " : "offline"} ${s.version ?? "-"}  ${s.url}`);
+      if (s.online) out(`                 providers: ${(s.providers ?? []).join(", ") || "none"}; busy ${s.capacity?.running}/${s.capacity?.max}`);
+      else out(`                 ${s.error}`);
+    }
+    return fleet.statuses();
+  };
+  if (sub === "list") {
+    if (!peers.length) out("No workers yet. On a spare machine run scripts/setup.sh --worker, then: muse-switchboard fleet add <name> <url>");
+    else await show(peers);
+    return;
+  }
+  if (sub === "remove" && name) {
+    if (!peers.some((p) => p.name === name)) throw new Error(`No worker named ${name}`);
+    await writeFleet(file, peers.filter((p) => p.name !== name));
+    out(`Removed ${name}. The hub stops using it within a minute.`);
+    return;
+  }
+  if (sub === "add" && name && url) {
+    const token = await readSecret(`SWITCHBOARD_TOKEN of ${name} (from its ~/.config/muse-switchboard/env; input hidden): `);
+    const peer = { name, url, token };
+    const [status] = await show([peer]);
+    if (!status.online) {
+      process.exitCode = 1;
+      process.stderr.write(`Not saved: could not reach ${name} with that token (${status.error}).\n`);
+      return;
+    }
+    await writeFleet(file, [...peers.filter((p) => p.name !== name), peer]);
+    out(`Saved ${name} (version ${status.version}) in ${file}. The hub starts using it within a minute.`);
+    return;
+  }
+  throw new Error("Usage: muse-switchboard fleet list | fleet add <name> <url> | fleet remove <name>");
+}
+
 async function main(): Promise<void> {
   process.stdout.on("error", (err: NodeJS.ErrnoException) => {
     if (err.code === "EPIPE") process.exit(0);
@@ -192,6 +275,8 @@ async function main(): Promise<void> {
       return probe(rest);
     case "login":
       return login(rest);
+    case "fleet":
+      return fleetCommand(rest);
     case "token":
       return out(randomBytes(32).toString("hex"));
     case "--version":
@@ -205,6 +290,9 @@ Usage:
   muse-switchboard doctor           show which AI CLIs are installed and how to sign in
   muse-switchboard probe [ids...]   send a test prompt to each installed provider
   muse-switchboard login [ids...]   sign in to every provider that reports it is signed out
+  muse-switchboard fleet list       show the worker machines this hub can use
+  muse-switchboard fleet add <name> <url>   add a worker (asks for its token, tests it first)
+  muse-switchboard fleet remove <name>      stop using a worker
   muse-switchboard token            print a new random SWITCHBOARD_TOKEN`);
       if (cmd && cmd !== "help" && cmd !== "--help") process.exitCode = 2;
   }

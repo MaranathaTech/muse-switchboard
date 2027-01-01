@@ -12,6 +12,7 @@ import { listProjects, resolveWorkdir } from "./shared/paths.js";
 import { APP_DIR, VERSION } from "./shared/version.js";
 import type { TaskStore, TaskView } from "./tasks/taskStore.js";
 import type { Updater } from "./update/update.js";
+import type { Fleet } from "./fleet/fleet.js";
 
 export class RequestError extends Error {}
 
@@ -23,6 +24,8 @@ export interface AskInput {
   strategy?: Strategy;
   exclude?: string[];
   browser?: Browser;
+  /** Fleet machine to run on (see list_projects); unset: any machine for ask, this hub for delegate. */
+  machine?: string;
 }
 
 export interface DelegateInput extends AskInput {
@@ -39,7 +42,7 @@ export interface FanoutInput {
   strategy?: Strategy;
 }
 
-type SwitchboardConfig = Pick<AppConfig, "roots" | "writeProviders" | "memorySources" | "browsers" | "askTimeoutMs" | "taskTimeoutMs"> & {
+type SwitchboardConfig = Pick<AppConfig, "roots" | "writeProviders" | "memorySources" | "browsers" | "machineName" | "maxConcurrent" | "askTimeoutMs" | "taskTimeoutMs"> & {
   /** Empty directory that ask/fanout run in, so tool-capable CLIs see no project files. */
   scratchDir: string;
 };
@@ -54,6 +57,7 @@ export class Switchboard {
     readonly tasks: TaskStore,
     private readonly memoryIndex: MemoryIndex,
     private readonly updater: Updater,
+    private readonly fleet: Fleet,
   ) {}
 
   routing() {
@@ -88,11 +92,16 @@ export class Switchboard {
         this.router.plan({ mode, prompt: "", cwd: "", provider }).lanes.length > 0,
       );
     return {
+      machine: { name: this.config.machineName, version: VERSION, capacity: { ...this.tasks.stats(), max: this.config.maxConcurrent }, browsers: this.config.browsers },
+      fleet: this.fleet.statuses(),
       routing: this.routing(),
       providers: this.catalog.statuses().map((status) => {
         const spec = this.catalog.spec(status.id)!;
         return {
           ...status,
+          priority: spec.priority,
+          quotaScope: spec.quotaScope,
+          browsers: Object.fromEntries(Object.entries(spec.browser ?? {}).map(([b, modes]) => [b, Object.keys(modes ?? {})])),
           readyNow: status.installed && readyAny(status.id),
           canWrite: !!spec.modes.write && (this.config.writeProviders === "all" || this.config.writeProviders.includes(status.id)),
           quality: spec.quality,
@@ -150,7 +159,7 @@ export class Switchboard {
   }
 
   async projects() {
-    return { roots: this.config.roots, projects: await listProjects(this.config.roots) };
+    return { machine: this.config.machineName, roots: this.config.roots, projects: await listProjects(this.config.roots), fleet: await this.fleet.projects() };
   }
 
   private checkBrowser(browser: Browser | undefined, mode: Mode): void {
@@ -161,9 +170,19 @@ export class Switchboard {
     if (mode === "agent") throw new RequestError("Browsing is not available to read-only agents; use ask, or delegate with mode write");
   }
 
+  /** The fleet peer a request names, or undefined for this hub. */
+  private remoteMachine(machine: string | undefined): string | undefined {
+    if (!machine || machine === this.config.machineName || machine === "local") return undefined;
+    if (!this.fleet.statuses().some((p) => p.name === machine)) {
+      throw new RequestError(`Unknown machine ${machine}; known: ${[this.config.machineName, ...this.fleet.statuses().map((p) => p.name)].join(", ")}`);
+    }
+    return machine;
+  }
+
   ask(input: AskInput): TaskView {
     this.checkBrowser(input.browser, "ask");
-    const req: RouteRequest = { ...input, mode: "ask", cwd: this.config.scratchDir };
+    const machine = input.machine === undefined ? undefined : (this.remoteMachine(input.machine) ?? "");
+    const req: RouteRequest = { ...input, mode: "ask", cwd: this.config.scratchDir, machine };
     return this.tasks.create({
       kind: "ask",
       summary: input.prompt,
@@ -176,28 +195,35 @@ export class Switchboard {
     const writers = this.config.writeProviders;
     if (input.mode === "write" && writers !== "all") {
       if (!writers.length) throw new RequestError("write mode is disabled on this switchboard (set SWITCHBOARD_ALLOW_WRITE=1, or to a list of providers, to enable it)");
-      if (input.provider && !writers.includes(input.provider)) {
+      if (input.provider && !writers.includes(input.provider.split("@")[0])) {
         throw new RequestError(`${input.provider} may not write on this switchboard; write mode is allowed for: ${writers.join(", ")}`);
       }
     }
     this.checkBrowser(input.browser, input.mode);
     if (input.sessionId && !input.provider) throw new RequestError("session_id requires provider (sessions belong to one CLI)");
+    const remote = this.remoteMachine(input.machine);
     let cwd: string;
-    try {
-      cwd = await resolveWorkdir(input.cwd, this.config.roots);
-    } catch (err) {
-      throw new RequestError((err as Error).message);
+    if (remote) {
+      cwd = this.config.scratchDir;
+    } else {
+      try {
+        cwd = await resolveWorkdir(input.cwd, this.config.roots);
+      } catch (err) {
+        throw new RequestError((err as Error).message);
+      }
     }
     // Agents inside a project are doing code work unless told otherwise.
     const req: RouteRequest = {
       ...input,
       task: input.task?.length ? input.task : ["code"],
       cwd,
+      machine: remote ?? "",
+      remoteCwd: remote ? input.cwd : undefined,
       onlyProviders: input.mode === "write" && writers !== "all" ? writers : undefined,
     };
     return this.tasks.create({
       kind: `delegate:${input.mode}`,
-      summary: `[${cwd}] ${input.prompt}`,
+      summary: `[${remote ? `${remote}:${input.cwd ?? ""}` : cwd}] ${input.prompt}`,
       timeoutMs: this.config.taskTimeoutMs,
       run: (signal) => this.router.run(req, signal),
     });

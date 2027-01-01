@@ -15,7 +15,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SERVER_INSTRUCTIONS =
   "muse-switchboard hands work to the user's other AI tools. Call get_instructions at the start of every conversation and every few hours, and follow what it returns.";
 
-const id = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/);
+/** A provider id, optionally on a fleet machine: "claude" or "claude@mac-mini". */
+const id = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}(@[a-z0-9][a-z0-9-]{0,39})?$/);
 const tag = z.string().regex(/^[a-z0-9-]{1,40}$/);
 const model = z.string().regex(/^[A-Za-z0-9._:/@[\]-]{1,200}$/, "model may only contain letters, digits and . _ : / @ - [ ]");
 const wait = z
@@ -31,6 +32,11 @@ const browser = z
   .describe(
     "Drive a browser for web tasks: headless (throwaway profile, no logins) or chrome (the user's real Chrome with their logins; sites may need the user's approval in Chrome, and Claude sees only its own tab group). Only when the switchboard allows it.",
   );
+const machine = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,39}$/)
+  .optional()
+  .describe("Fleet machine to run on (names in switchboard_providers fleet and list_projects). ask: any machine when omitted. delegate: this hub when omitted; cwd is that machine's path.");
 const routing = {
   provider: id.optional().describe("Pin one provider id from switchboard_providers; omit to auto-route"),
   model: model.optional().describe("Model for the chosen provider, e.g. opus, gemini-2.5-pro, opencode/<model>-free"),
@@ -103,7 +109,7 @@ export function buildMcpServer(sb: Switchboard, maxPromptChars: number): McpServ
       title: "Ask another AI",
       description:
         "Send a self-contained question to another AI model (no file access). Routes by the current strategy (see set_routing) and fails over to the next choice when a provider is rate-limited. Use for drafts, second opinions, research summaries and offloading bulk work.",
-      inputSchema: { prompt, ...routing, browser, exclude: z.array(id).max(20).optional(), wait_seconds: wait },
+      inputSchema: { prompt, ...routing, browser, machine, exclude: z.array(id).max(20).optional(), wait_seconds: wait },
     },
     guard(async (a) => settle(sb.ask(a), a.wait_seconds)),
   );
@@ -120,6 +126,7 @@ export function buildMcpServer(sb: Switchboard, maxPromptChars: number): McpServ
         mode: z.enum(["agent", "write"]).default("agent"),
         ...routing,
         browser,
+        machine,
         session_id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/).optional().describe("Continue an earlier session; requires provider"),
         wait_seconds: wait,
       },
@@ -135,6 +142,7 @@ export function buildMcpServer(sb: Switchboard, maxPromptChars: number): McpServ
           task: a.task,
           strategy: a.strategy,
           browser: a.browser,
+          machine: a.machine,
           sessionId: a.session_id,
         }),
         a.wait_seconds,
@@ -230,7 +238,7 @@ export function buildMcpServer(sb: Switchboard, maxPromptChars: number): McpServ
     "list_projects",
     {
       title: "List projects",
-      description: "Directories under the allowed roots that delegate can work in.",
+      description: "Projects delegate can work in: this machine's, and under fleet, each worker machine's (pass that name as machine).",
       inputSchema: {},
     },
     async () => json(await sb.projects()),

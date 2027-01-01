@@ -10,6 +10,8 @@ export interface Lane {
   model?: string;
   /** Ledger bucket that limits and quota cooldowns are counted against. */
   quotaKey: string;
+  /** Set for a lane on another switchboard in the fleet. */
+  peer?: string;
 }
 
 export function laneFor(provider: ProviderSpec, model?: string): Lane {

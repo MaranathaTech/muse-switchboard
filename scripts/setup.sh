@@ -5,6 +5,7 @@
 #   scripts/setup.sh --yes           accept every default without asking
 #   scripts/setup.sh --roots=DIR[,DIR] --allow-write --memories=all|SOURCE[,SOURCE] --browser=all|headless|chrome --funnel|--no-publish
 #   (publishes on your tailnet only unless --funnel is given)
+#   scripts/setup.sh --worker        a spare machine for a fleet hub: same install, hub instructions at the end
 #
 # Safe to re-run: every step checks what is already done.
 set -euo pipefail
@@ -15,6 +16,7 @@ APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$APP_DIR"
 
 YES=0
+WORKER=0
 PUBLISH=tailnet
 ROOTS=""
 WRITE=""
@@ -23,13 +25,14 @@ BROWSER=""
 for arg in "$@"; do
   case "$arg" in
     --yes | -y) YES=1 ;;
+    --worker) WORKER=1 ;;
     --funnel) PUBLISH=funnel ;;
     --no-publish) PUBLISH=none ;;
     --roots=*) ROOTS="${arg#--roots=}" ;;
     --allow-write) WRITE=1 ;;
     --memories=*) MEMORIES="${arg#--memories=}" ;;
     --browser=*) BROWSER="${arg#--browser=}" ;;
-    -h | --help) sed -n '2,10p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,11p' "$0"; exit 0 ;;
     *) echo "Unknown option: $arg (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -177,6 +180,15 @@ node dist/cli.js probe || true
 
 echo
 echo "Setup complete."
+if [[ $WORKER == 1 ]]; then
+  NAME="$(hostname -s 2>/dev/null || hostname)"
+  NAME="$(printf '%s' "$NAME" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C tr -c 'a-z0-9-' '-' | tr -s '-' | sed 's/^-//; s/-$//')"
+  echo "This machine is ready to be a worker. On your hub, run:"
+  echo "  node dist/cli.js fleet add $NAME ${URL:-https://<this machine>.<tailnet>.ts.net/mcp}"
+  echo "and paste this machine's token when it asks (SWITCHBOARD_TOKEN in $ENV_FILE)."
+  echo "Move it between machines privately (a password manager or your own clipboard), never through a chat."
+  exit 0
+fi
 echo "Connect Muse: in a Muse chat, ask it to"
 echo "  \"Create a custom connector for the MCP server at ${URL:-https://<machine>.<tailnet>.ts.net/mcp} using"
 echo "   Streamable HTTP with bearer token authentication, ask me for the token through the secure"
