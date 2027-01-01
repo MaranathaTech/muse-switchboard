@@ -36,7 +36,8 @@ Status of muse-switchboard as of 2026-12-31.
   with backup, rollback and GitHub issue reports. Tested against throwaway git repos, and a
   real update (npm ci, build, full tests) ran in a sandbox clone. The systemd-run launch works on
   Linux; a live self-restart of the service and the macOS launch are untested.
-- Memory sharing (`list_memories`, `read_memory`): opt-in, redacted, no symlinks. Verified live on 403
+- Memory sharing (`list_memories`, `read_memory`): opt-in, redacted plus known-token scrub, no symlinks
+  or symlinked folders. Verified live on 403
   real memories. Codex's SQLite memory store is not read (internal format; only `~/.codex/AGENTS.md`).
 - `mtcode` provider (the user's kit, headless): probed and answered through the live service.
 - Model discovery (opencode, ollama).

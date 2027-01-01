@@ -38,3 +38,65 @@ describe("redactSecrets, more shapes", () => {
     for (const leaked of ["hunter2", "abcd1234efgh5678", "0123456789abcdef0123456789abcdef", "tskey-auth-kAbC", "hf_AbCd"]) expect(out).not.toContain(leaked);
   });
 });
+
+describe("redactSecrets, round 9 shapes", () => {
+  const secrets: Record<string, [string, string]> = {
+    prose: ["My NAS password is Nas!Pass2026", "Nas!Pass2026"],
+    proseColon: ["Password is: Tr0ub4dor&3xyz", "Tr0ub4dor&3xyz"],
+    shortAssign: ["db_password=abc123", "abc123"],
+    whsec: ["whsec_abcdefghijklmnopqrstuvwxyz012345", "whsec_abcdef"],
+    gocspx: ["GOCSPX-abcdefghijklmnopqrstuvwxyz12", "GOCSPX-abcdef"],
+    sendgrid: ["SG.abcdefghijklmnopqrstuv.abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG", "SG.abcdefghij"],
+    xai: ["xai-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMN", "xai-abcdef"],
+    groq: ["gsk_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMN", "gsk_abcdef"],
+    replicate: ["r8_abcdefghijklmnopqrstuvwxyz0123456789", "r8_abcdef"],
+    pypi: ["pypi-AgEIcHlwaS5vcmcCJGFiY2RlZmdoLWlqa2wtbW5vcC1xcnN0LXV2d3h5ejAxMjM0NQ", "pypi-AgEIcH"],
+    sess: ["sess-abcdefghijklmnopqrstuvwxyz0123456789ABCD", "sess-abcdef"],
+    telegram: ["bot 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw here", "AAHdqTcvCH1v"],
+    slack: ["https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX", "XXXXXXXXXXXX"],
+    discord: ["https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyzABCDEFGH", "abcdefghijklmnop"],
+    basic: ["Authorization: Basic dXNlcjpwYXNzd29yZGxvbmdsb25n", "dXNlcjpwYXNz"],
+    cookie: ["Cookie: session=abcdefghijklmnopqrstuvwxyz0123456789", "abcdefghijklmnop"],
+    setCookie: ["Set-Cookie: sid=zyxwvutsrqponmlk; Path=/", "zyxwvutsrqponmlk"],
+    pyDict: ["{'access_token': 'abcdefghijklmnopqrstuvwxyz'}", "abcdefghijklmnopqrst"],
+    jsonSpace: ['{"client secret": "abcdefghijklmnopq"}', "abcdefghijklmnopq"],
+    awsProse: ["aws secret: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "wJalrXUtnFEMI"],
+    awsFile: ["aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "wJalrXUtnFEMI"],
+    jwtSplit: ["token eyJhbGciOiJIUzI1NiJ9.\neyJzdWIiOiIxMjM0NTY3ODkwIn0.\nSflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "SflKxwRJSMeKKF2"],
+    derBody: ["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNbvJZHtCSuYEvuNMoSfm76oqFvAp8Gy0iz5sxjZmSnXyCdPEovGhLa0VzMaQ8s", "MIIEvQIBADANBgkq"],
+    opensshBody: ["b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZWQyNTUxOQAAACDx", "b3BlbnNzaC1rZXkt"],
+    urlAt: ["https://ernie:s3cr3tP@ss@github.com/o/r.git", "ss@github"],
+  };
+  for (const [name, [text, leak]] of Object.entries(secrets)) {
+    it(`redacts ${name}`, () => expect(redactSecrets(text)).not.toContain(leak));
+  }
+
+  it("keeps the host of a URL whose password has a raw @", () => {
+    expect(redactSecrets("https://ernie:s3cr3tP@ss@github.com/o/r.git")).toBe("https://ernie:[redacted secret]@github.com/o/r.git");
+  });
+
+  it("leaves ordinary prose and code alone", () => {
+    for (const text of [
+      "The password is stored in the keychain.",
+      "Reset your password at the login page.",
+      "compass: north, bypass: true",
+      "const passCount = items.length;",
+      "The API token expires after an hour.",
+      "function getSecret(name) { return vault.read(name); }",
+      "Use the aws secret manager for this.",
+    ]) expect(redactSecrets(text), text).toBe(text);
+  });
+});
+
+describe("scrub and loose fleet tokens", () => {
+  it("removes known secrets verbatim, then redacts shapes", async () => {
+    const { scrub } = await import("../../src/shared/redact.js");
+    const known = "k".repeat(40);
+    expect(scrub(`token ${known} and ghp_0123456789abcdefghijklmnopqrstuvwxyzAB`, [known])).toBe("token [redacted secret] and [redacted secret]");
+  });
+
+  it("pulls token values out of a fleet file that won't validate", async () => {
+    const { looseTokens } = await import("../../src/shared/redact.js");
+    expect(looseTokens('[{"name":"Bad Name","url":"x","token": "' + "t".repeat(40) + '"}, {"token":"' + "u".repeat(40) + '"}]')).toEqual(["t".repeat(40), "u".repeat(40)]);
+  });
+});

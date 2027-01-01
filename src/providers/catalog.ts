@@ -1,5 +1,6 @@
 import { resolveBin } from "../shared/bin.js";
 import { log } from "../shared/logger.js";
+import { redactSecrets } from "../shared/redact.js";
 import { childEnv, runProcess } from "./command.js";
 import type { ProviderSpec } from "./types.js";
 
@@ -63,6 +64,8 @@ export class Catalog {
   constructor(
     readonly specs: ProviderSpec[],
     private readonly env: NodeJS.ProcessEnv = process.env,
+    /** Cleans a discovery error before it is kept: it reaches Muse through switchboard_providers. */
+    private readonly cleanError: (text: string) => string = redactSecrets,
   ) {}
 
   /** Re-detect which CLIs are installed and which models they offer. */
@@ -75,7 +78,7 @@ export class Catalog {
           try {
             probe.models = [...new Set([...probe.models, ...(await discoverModels(spec, binPath, this.env))])];
           } catch (err) {
-            probe.discoveryError = err instanceof Error ? err.message : String(err);
+            probe.discoveryError = this.cleanError(err instanceof Error ? err.message : String(err));
             log.warn("model discovery failed", { provider: spec.id, error: probe.discoveryError });
           }
         }

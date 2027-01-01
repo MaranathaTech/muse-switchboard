@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- Memories (content, snippets, titles, descriptions) and failed model-discovery errors are scrubbed
+  of the switchboard and fleet tokens verbatim, as answers already were. Fleet tokens are still
+  found when fleet.json doesn't validate.
+- Redaction covers more shapes: whsec_, GOCSPX-, SendGrid, xai-, gsk_, r8_, pypi-, sess-, Telegram
+  bot tokens, Slack and Discord webhooks, Basic auth and cookie headers, single-quoted and spaced
+  keys, AWS secret keys next to their name, JWTs split across lines, private-key bodies without a
+  BEGIN line, short password assignments, and passwords written in prose.
+- A memory file reached through a symlinked folder (such as a repo's .github) is skipped.
+- A URL password containing "@" is redacted in full.
+
 ### Fixed
 - Self-update (hardening round 7): only one updater runs at a time (an in-process guard plus a lock
   in the script); a failed backup stops before anything changes, and a rollback with no backed-up

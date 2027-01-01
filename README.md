@@ -400,8 +400,12 @@ projects. With `SWITCHBOARD_MEMORIES` set, Muse can read that through `list_memo
 
 - Muse reads on demand; nothing is sent until it asks.
 - Secrets (API keys, tokens, private keys, `PASSWORD=` style values, URL passwords) are redacted.
-- Only regular files are read. Symlinks are never followed, so a cloned repo cannot point its
-  `CLAUDE.md` at a key file.
+- Only regular files are read, and a memory's real path must stay inside its project or source
+  folder. Symlinks are never followed, including symlinked folders such as a repo's `.github`, so a
+  cloned repo cannot point its `CLAUDE.md` at a key file. A hardlink can't be told apart from a
+  regular file, but only someone with an account on this machine can create one.
+- The switchboard's own token and every fleet token are removed from memories verbatim, on top of
+  the pattern-based redaction.
 - Muse runs on Meta's servers, so shared memories leave this machine. They are already sent to
   each tool's own provider, but sharing gives Meta all of them together.
 

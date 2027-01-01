@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import { createCliInvoker } from "../../src/app.js";
 import { mergeProviders } from "../../src/config.js";
 import { Catalog, laneFor } from "../../src/providers/catalog.js";
-import { fakeProviders } from "./helpers.js";
+import { FAKE_CLI as FAKE_CLI_PATH, fakeProviders } from "./helpers.js";
+import { scrub } from "../../src/shared/redact.js";
 
 const signal = () => AbortSignal.timeout(10_000);
 const invokeCli = createCliInvoker("/state");
@@ -106,5 +107,19 @@ describe("per-browser environment", () => {
       expect(spec.browserEnv).toEqual({ chrome: { MTCODE_HEADLESS_CHROME: "1" } });
       expect(spec.env).not.toHaveProperty("MTCODE_HEADLESS_CHROME");
     }
+  });
+});
+
+describe("discovery errors", () => {
+  it("redacts secrets and known tokens in a failed discovery's error", async () => {
+    const token = "z".repeat(48);
+    const spec = provider("d", "quota", { discover: { args: [], pattern: "^(x)$" } });
+    spec.baseArgs = [FAKE_CLI_PATH, "leak-stderr"];
+    const catalog = new Catalog([spec], { ...process.env, LEAK: `sk-or-v1-${"0".repeat(64)} ${token}` }, (s) => scrub(s, [token]));
+    await catalog.refresh();
+    const err = catalog.statuses().find((s) => s.id === "d")?.discoveryError ?? "";
+    expect(err).toContain("[redacted secret]");
+    expect(err).not.toContain(token);
+    expect(err).not.toContain("sk-or-v1-0000");
   });
 });

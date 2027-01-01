@@ -232,6 +232,17 @@ describe("MCP over HTTP", () => {
     await client.close();
   });
 
+  it("scrubs fleet tokens from answers even when fleet.json won't validate", async () => {
+    const peerToken = "q".repeat(48);
+    await writeFile(path.join(root, "fleet.json"), JSON.stringify([{ name: "Bad Name", url: "nope", token: peerToken }]));
+    const client = await connect();
+    const { body } = await call(client, "ask", { prompt: `echo ${peerToken}`, provider: "primary" });
+    expect(body.outcome.ok).toBe(true);
+    expect(body.outcome.text).not.toContain(peerToken);
+    await client.close();
+    await writeFile(path.join(root, "fleet.json"), "[]");
+  });
+
   it("enforces the prompt size limit", async () => {
     const client = await connect();
     const res = await client.callTool({ name: "ask", arguments: { prompt: "x".repeat(1001) } });

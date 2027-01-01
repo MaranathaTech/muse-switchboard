@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { AppConfig } from "./config.js";
 import { Ledger } from "./ledger/ledger.js";
@@ -7,7 +7,7 @@ import { Fleet } from "./fleet/fleet.js";
 import { readFleet } from "./fleet/store.js";
 import { Catalog } from "./providers/catalog.js";
 import { capText, Semaphore } from "./shared/limits.js";
-import { redactSecrets } from "./shared/redact.js";
+import { looseTokens, scrub } from "./shared/redact.js";
 import { buildCommand, childEnv, interpretProcess, runProcess, type AttemptResult } from "./providers/command.js";
 import { Router, type Invoke } from "./router/router.js";
 import { Switchboard } from "./service.js";
@@ -45,18 +45,25 @@ export interface App {
   tasks: TaskStore;
 }
 
-function scrub(text: string, known: string[]): string {
-  let out = text;
-  for (const secret of known) if (secret.length >= 16) out = out.split(secret).join("[redacted secret]");
-  return redactSecrets(out);
-}
-
 export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvoker(config.stateDir)): Promise<App> {
   const ledger = new Ledger({ file: path.join(config.stateDir, "ledger.json") });
   await ledger.load();
   const settings = new SettingsStore(path.join(config.stateDir, "settings.json"), { strategy: config.strategy, taskPriority: config.taskPriority });
   await settings.load();
-  const catalog = new Catalog(config.providers);
+  // Secrets known verbatim: the hub token and every fleet token, even when fleet.json won't validate.
+  let knownCache: string[] = [config.token];
+  const knownSecrets = async (): Promise<string[]> => {
+    let tokens: string[];
+    try {
+      tokens = (await readFleet(config.fleetFile)).map((p) => p.token);
+    } catch {
+      tokens = looseTokens(await readFile(config.fleetFile, "utf8").catch(() => ""));
+    }
+    knownCache = [config.token, ...tokens];
+    return knownCache;
+  };
+  await knownSecrets();
+  const catalog = new Catalog(config.providers, process.env, (text) => scrub(text, knownCache));
   await catalog.refresh();
   const fleet = new Fleet({
     peers: () => readFleet(config.fleetFile),
@@ -68,7 +75,7 @@ export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvo
     invoke: async (lane, req, signal) => {
       const r = await (lane.peer ? fleet.invoke(lane, req, signal) : invoke(lane, req, signal));
       // An agent can read the env file or fleet.json; its answer must never carry those tokens to Muse.
-      const known = [config.token, ...(await readFleet(config.fleetFile).catch(() => [])).map((p) => p.token)];
+      const known = await knownSecrets();
       return {
         ...r,
         text: r.text === undefined ? undefined : capText(scrub(r.text, known)),
@@ -87,7 +94,7 @@ export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvo
   const scratchDir = path.join(config.stateDir, "ask-scratch");
   await mkdir(scratchDir, { recursive: true, mode: 0o700 });
   const updater = new Updater({ appDir: config.appDir, stateDir: config.stateDir, enabled: config.selfUpdate, auto: config.autoUpdate });
-  const memories = new MemoryIndex({ home: config.home, roots: config.roots, sources: config.memorySources });
+  const memories = new MemoryIndex({ home: config.home, roots: config.roots, sources: config.memorySources, knownSecrets });
   const switchboard = new Switchboard({ ...config, scratchDir }, catalog, ledger, router, settings, tasks, memories, updater, fleet);
   return { switchboard, catalog, ledger, router, fleet, updater, tasks };
 }

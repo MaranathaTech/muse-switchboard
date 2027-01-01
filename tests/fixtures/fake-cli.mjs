@@ -35,6 +35,10 @@ process.stdin.on("end", () => {
     case "xdg":
       process.stdout.write(`${process.env.XDG_CONFIG_HOME} key=${"OPENAI_API_KEY" in process.env}`);
       return;
+    case "leak-stderr":
+      process.stderr.write(`discovery failed: ${process.env.LEAK ?? ""}\n`);
+      process.exit(1);
+      return;
     case "chrome-optin":
       process.stdout.write(`chrome=${process.env.MTCODE_HEADLESS_CHROME ?? "unset"} headless=${process.env.MTCODE_HEADLESS ?? "unset"}`);
       return;

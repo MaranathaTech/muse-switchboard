@@ -110,3 +110,28 @@ describe("memory search and secrets", () => {
     expect((await index().list({ query: "vault" })).total).toBe(1);
   });
 });
+
+describe("memories and known secrets", () => {
+  it("scrubs the switchboard and fleet tokens from every memory field, and never matches them", async () => {
+    const token = "f".repeat(48);
+    await put(path.join(home, ".claude/projects/-work-fleet/memory/fleet.md"), `---\nname: fleet ${token}\ndescription: worker token ${token}\n---\nThe mac mini worker token is ${token}\n`);
+    const idx = new MemoryIndex({ home, roots: [root], sources: "all", knownSecrets: async () => [token] });
+    const listed = JSON.stringify((await idx.list({ query: "worker token", limit: 200 })).memories);
+    expect(listed).toContain("fleet");
+    expect(listed).not.toContain(token);
+    expect((await idx.list({ query: "ffffffffffff" })).total).toBe(0);
+    const read = await idx.read("claude:projects/-work-fleet/memory/fleet.md");
+    expect(JSON.stringify(read)).not.toContain(token);
+  });
+
+  it("does not follow a directory symlink inside a project", async () => {
+    const outside = path.join(path.dirname(root), "outside-github");
+    await put(path.join(outside, "copilot-instructions.md"), "outside secret notes\n");
+    await mkdir(path.join(root, "linky"), { recursive: true });
+    await put(path.join(root, "linky/CLAUDE.md"), "# Linky\n");
+    await symlink(outside, path.join(root, "linky/.github"));
+    const { memories } = await index().list({ limit: 200 });
+    expect(memories.some((x) => x.id === "projects:linky/.github/copilot-instructions.md")).toBe(false);
+    expect(memories.some((x) => x.id === "projects:linky/CLAUDE.md")).toBe(true);
+  });
+});
