@@ -75,7 +75,5 @@ Status of muse-switchboard as of 2026-12-31.
 
 - OAuth 2.1 (dynamic client registration) for the Muse connector, if Muse refuses bearer-token
   connectors on some accounts.
-- Peer switchboards: forwarding to another tailnet machine's switchboard to use CLIs only
-  installed there, such as a Mac.
 - Usage dashboard and history beyond the ledger snapshot in `switchboard_providers`.
 - Tasks survive restarts (currently in memory only).

@@ -166,8 +166,9 @@ One command does everything:
 scripts/setup.sh
 ```
 
-It asks before anything that runs a vendor installer, uses sudo or publishes to the internet. It
-is safe to re-run. The seven steps:
+It runs each AI vendor's own installer without asking (those are not checksum-checked; skip them
+with `--no-ai-tools` or `--skip-tools=`), and asks before anything that uses sudo or publishes to
+the internet. It is safe to re-run. The seven steps:
 
 1. Installs what it needs: Node.js 22 (the official build, checksum-verified, in your home folder,
    so no sudo), git, Tailscale and the GitHub CLI. Only curl must already be there.
