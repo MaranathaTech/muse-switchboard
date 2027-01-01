@@ -16,7 +16,7 @@ let app: App;
 let baseUrl: string;
 let root: string;
 
-async function start(writeProviders: AppConfig["writeProviders"], memorySources: AppConfig["memorySources"] = []) {
+async function start(writeProviders: AppConfig["writeProviders"], memorySources: AppConfig["memorySources"] = [], browsers: AppConfig["browsers"] = []) {
   // macOS tmpdir is a symlink (/var -> /private/var); roots are always realpaths, as loadConfig makes them.
   root = await realpath(await mkdtemp(path.join(os.tmpdir(), "sb-root-")));
   await mkdir(path.join(root, "proj"));
@@ -32,6 +32,7 @@ async function start(writeProviders: AppConfig["writeProviders"], memorySources:
     home: path.join(root, ".home"),
     appDir: root,
     selfUpdate: true,
+    browsers,
     maxConcurrent: 4,
     askTimeoutMs: 20_000,
     attemptTimeoutMs: 5_000,
@@ -49,6 +50,7 @@ async function start(writeProviders: AppConfig["writeProviders"], memorySources:
         expert: { behavior: "ok", priority: 5, tier: "subscription", quality: { reasoning: 10 } },
         backup: { behavior: "ok", priority: 3, tier: "subscription" },
         where: { behavior: "cwd", priority: 99, tier: "local" },
+        surfer: { behavior: "ok", priority: 98, tier: "local", browser: { headless: { ask: ["--browse"] } } },
         resumable: { behavior: "claude-json", parser: "claude-json", priority: 4, tier: "subscription", resumeArgs: ["--resume", "{session}"] },
       }),
     ),
@@ -259,6 +261,13 @@ describe("MCP over HTTP", () => {
     await client.close();
   });
 
+  it("refuses browser requests until the user opts in", async () => {
+    const client = await connect();
+    const off = await call(client, "ask", { prompt: "open a page", browser: "headless" });
+    expect(off).toMatchObject({ isError: true, body: { error: expect.stringMatching(/SWITCHBOARD_BROWSER/) } });
+    await client.close();
+  });
+
   it("says memories are off until the user opts in", async () => {
     const client = await connect();
     const off = await call(client, "list_memories", {});
@@ -318,6 +327,23 @@ describe("memories shared with Muse", () => {
     expect(read.body.content).not.toContain("sk-proj");
     const missing = await call(client, "read_memory", { id: "claude:CLAUDE.md" });
     expect(missing).toMatchObject({ isError: true, body: { error: expect.stringMatching(/not found/) } });
+    await client.close();
+  });
+});
+
+describe("browser access", () => {
+  beforeAll(() => start([], [], ["headless"]));
+  afterAll(() => new Promise<void>((r) => server.close(() => r())));
+
+  it("routes a headless browsing ask to a provider that can browse, and refuses Chrome when only headless is on", async () => {
+    const client = await connect();
+    const { body } = await call(client, "ask", { prompt: "title of example.com", browser: "headless" });
+    expect(body.outcome).toMatchObject({ ok: true, provider: "surfer" });
+    expect(body.outcome.text).toContain("--browse");
+    const chrome = await call(client, "ask", { prompt: "x", browser: "chrome" });
+    expect(chrome).toMatchObject({ isError: true, body: { error: expect.stringMatching(/chrome.*not allowed|allowed: headless/i) } });
+    const readOnly = await call(client, "delegate", { prompt: "x", cwd: "proj", browser: "headless" });
+    expect(readOnly).toMatchObject({ isError: true, body: { error: expect.stringMatching(/read-only/) } });
     await client.close();
   });
 });

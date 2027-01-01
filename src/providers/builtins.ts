@@ -2,6 +2,9 @@ import type { ProviderSpec } from "./types.js";
 
 type Builtin = Omit<ProviderSpec, "baseArgs" | "enabled"> & Partial<Pick<ProviderSpec, "baseArgs" | "enabled">>;
 
+const KIT_AUTO_BUILD = ["run", "--archived", "--format", "json", "--agent", "auto-build"];
+const KIT_BROWSE = { ask: KIT_AUTO_BUILD, write: KIT_AUTO_BUILD };
+
 const BUILTINS: Builtin[] = [
   {
     // Free personal "Login with Google" ended 2026-06-18; Google points free users to Antigravity (agy).
@@ -114,6 +117,8 @@ const BUILTINS: Builtin[] = [
       agent: ["run", "--archived", "--format", "json", "--agent", "plan"],
       write: ["run", "--archived", "--format", "json", "--agent", "auto-build"],
     },
+    // Browsing needs the shell (headless mtcode-browse.ts) or chrome_* tools, which only auto-build may use.
+    browser: { headless: KIT_BROWSE, chrome: KIT_BROWSE },
     modelArgs: ["-m", "{model}"],
     resumeArgs: ["-s", "{session}"],
     quotaScope: "provider",
@@ -139,6 +144,8 @@ const BUILTINS: Builtin[] = [
       agent: ["run", "--archived", "--format", "json", "--agent", "plan"],
       write: ["run", "--archived", "--format", "json", "--agent", "auto-build"],
     },
+    // Browsing needs the shell (headless mtcode-browse.ts) or chrome_* tools, which only auto-build may use.
+    browser: { headless: KIT_BROWSE, chrome: KIT_BROWSE },
     modelArgs: ["-m", "openrouter/{model}"],
     resumeArgs: ["-s", "{session}"],
     discover: { args: ["models", "openrouter"], pattern: "^([a-z0-9][^\\s~]*:free)\\s*$" },
@@ -235,6 +242,13 @@ const BUILTINS: Builtin[] = [
       // --strict-mcp-config keeps remote prompts away from the user's own MCP servers (mail, cloud, etc.).
       agent: ["-p", "--output-format", "json", "--permission-mode", "plan", "--strict-mcp-config"],
       write: ["-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--strict-mcp-config"],
+    },
+    // Claude in Chrome sees only its own tab group; --strict-mcp-config still keeps the user's MCP servers out.
+    browser: {
+      chrome: {
+        ask: ["-p", "--output-format", "json", "--chrome", "--strict-mcp-config", "--allowedTools", "mcp__claude-in-chrome__*", "--no-session-persistence"],
+        write: ["-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--chrome", "--strict-mcp-config", "--allowedTools", "mcp__claude-in-chrome__*"],
+      },
     },
     modelArgs: ["--model", "{model}"],
     resumeArgs: ["--resume", "{session}"],

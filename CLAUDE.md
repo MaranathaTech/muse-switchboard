@@ -56,6 +56,9 @@ scripts/              self-update.sh (backup, ff-merge, ci, build, test, restart
   providers first, in order, ahead of fit and tier. The first request tag with a list decides.
 - **Write access** is `SWITCHBOARD_ALLOW_WRITE`: `1` for all, or a list of provider ids. Write
   requests only route to allowed providers (`RouteRequest.onlyProviders`).
+- **Browsing** is off unless `SWITCHBOARD_BROWSER` is set. `ProviderSpec.browser[headless|chrome][mode]`
+  replaces `modes` for a request with `browser`; the router only picks providers that have it.
+  `Switchboard.checkBrowser` enforces the setting and refuses read-only agent mode.
 - **Memories** are off unless `SWITCHBOARD_MEMORIES` is set. `MemoryIndex` re-scans fixed locations
   on every call, reads regular files only (`lstat`, never symlinks), resolves ids only to files it
   listed, and runs `redactSecrets` on everything returned.

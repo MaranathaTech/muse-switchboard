@@ -2,7 +2,7 @@ import type { AppConfig } from "./config.js";
 import type { Ledger } from "./ledger/ledger.js";
 import { MEMORY_SOURCES, type MemoryIndex, type MemorySource } from "./memories/memories.js";
 import type { Catalog } from "./providers/catalog.js";
-import type { Mode } from "./providers/types.js";
+import type { Browser, Mode } from "./providers/types.js";
 import { laneQuality } from "./router/quality.js";
 import type { RouteRequest, Router, Strategy } from "./router/router.js";
 import type { SettingsStore } from "./settings.js";
@@ -22,6 +22,7 @@ export interface AskInput {
   task?: string[];
   strategy?: Strategy;
   exclude?: string[];
+  browser?: Browser;
 }
 
 export interface DelegateInput extends AskInput {
@@ -38,7 +39,7 @@ export interface FanoutInput {
   strategy?: Strategy;
 }
 
-type SwitchboardConfig = Pick<AppConfig, "roots" | "writeProviders" | "memorySources" | "askTimeoutMs" | "taskTimeoutMs"> & {
+type SwitchboardConfig = Pick<AppConfig, "roots" | "writeProviders" | "memorySources" | "browsers" | "askTimeoutMs" | "taskTimeoutMs"> & {
   /** Empty directory that ask/fanout run in, so tool-capable CLIs see no project files. */
   scratchDir: string;
 };
@@ -152,7 +153,16 @@ export class Switchboard {
     return { roots: this.config.roots, projects: await listProjects(this.config.roots) };
   }
 
+  private checkBrowser(browser: Browser | undefined, mode: Mode): void {
+    if (!browser) return;
+    const allowed = this.config.browsers;
+    if (!allowed.length) throw new RequestError("Browser access is off on this switchboard (set SWITCHBOARD_BROWSER=headless, chrome or all to turn it on)");
+    if (!allowed.includes(browser)) throw new RequestError(`The ${browser} browser is not allowed on this switchboard; allowed: ${allowed.join(", ")}`);
+    if (mode === "agent") throw new RequestError("Browsing is not available to read-only agents; use ask, or delegate with mode write");
+  }
+
   ask(input: AskInput): TaskView {
+    this.checkBrowser(input.browser, "ask");
     const req: RouteRequest = { ...input, mode: "ask", cwd: this.config.scratchDir };
     return this.tasks.create({
       kind: "ask",
@@ -170,6 +180,7 @@ export class Switchboard {
         throw new RequestError(`${input.provider} may not write on this switchboard; write mode is allowed for: ${writers.join(", ")}`);
       }
     }
+    this.checkBrowser(input.browser, input.mode);
     if (input.sessionId && !input.provider) throw new RequestError("session_id requires provider (sessions belong to one CLI)");
     let cwd: string;
     try {

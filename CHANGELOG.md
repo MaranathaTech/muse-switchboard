@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Browsing: with `SWITCHBOARD_BROWSER` (`headless`, `chrome` or `all`), `ask` and write-mode
+  `delegate` take `browser`. Headless uses the mtcode kit's throwaway browser; `chrome` uses your
+  real Chrome through Claude in Chrome or the kit's Chrome tools. `setup.sh` asks (default no) or
+  takes `--browser=`.
+
 ## [1.0.0] - 2027-01-01
 
 ### Added

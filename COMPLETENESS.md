@@ -16,6 +16,8 @@ Status of muse-switchboard as of 2026-12-31.
 - Config file overrides and custom providers.
 - `openrouter` provider: 12 free models discovered here; a probe answered through the kit.
 - Per-model fit scores from model size and `modelQuality` globs.
+- Browsing (`browser: headless|chrome`): both answered live, through mtcode (headless) and Claude in
+  Chrome. The kit's `chrome_*` path is configured but not yet run through the switchboard.
 - Served instructions (`get_instructions`) and self-update (`check_update`, `update_switchboard`)
   with backup, rollback and GitHub issue reports. Tested against throwaway git repos, and a
   real update (npm ci, build, full tests) ran in a sandbox clone. The systemd-run launch works on

@@ -16,7 +16,7 @@ export function createCliInvoker(stateDir: string): Invoke {
   return async (lane, req, signal): Promise<AttemptResult> => {
     let cmd;
     try {
-      cmd = buildCommand({ spec: lane.provider, mode: req.mode, prompt: req.prompt, model: lane.model, sessionId: req.sessionId });
+      cmd = buildCommand({ spec: lane.provider, mode: req.mode, prompt: req.prompt, model: lane.model, sessionId: req.sessionId, browser: req.browser });
     } catch (err) {
       return { ok: false, failure: "error", error: (err as Error).message };
     }

@@ -2,7 +2,7 @@ import type { Ledger } from "../ledger/ledger.js";
 import { log } from "../shared/logger.js";
 import { laneFor, type Lane } from "../providers/catalog.js";
 import type { AttemptFailure, AttemptResult } from "../providers/command.js";
-import type { Mode, Tier } from "../providers/types.js";
+import type { Browser, Mode, Tier } from "../providers/types.js";
 import { laneQuality } from "./quality.js";
 
 /** best_fit: strongest model for the task first, cheaper tier on ties. free_first: cheapest tier first, fit within a tier. */
@@ -29,6 +29,8 @@ export interface RouteRequest {
   /** Overrides the switchboard's current default strategy for this request. */
   strategy?: Strategy;
   exclude?: string[];
+  /** Drive a browser: only providers with browser args for this mode qualify. */
+  browser?: Browser;
   /** When set, only these providers may take the request. */
   onlyProviders?: string[];
   sessionId?: string;
@@ -101,7 +103,7 @@ export class Router {
     const candidates: Lane[] = [];
     for (let lane of this.opts.lanes()) {
       const p = lane.provider;
-      if (!p.modes[req.mode]) continue;
+      if (req.browser ? !p.browser?.[req.browser]?.[req.mode] : !p.modes[req.mode]) continue;
       if (req.provider && p.id !== req.provider) continue;
       if (req.exclude?.includes(p.id)) continue;
       if (req.onlyProviders && !req.onlyProviders.includes(p.id)) continue;
@@ -203,7 +205,8 @@ export class Router {
   }
 
   private async attempt(lane: Lane, req: RouteRequest, signal: AbortSignal): Promise<AttemptResult> {
-    const limit = this.opts.attemptTimeoutMs?.[req.mode];
+    // Browsing takes longer than a plain answer; the task's own timeout still applies.
+    const limit = req.browser ? undefined : this.opts.attemptTimeoutMs?.[req.mode];
     if (!limit) return this.opts.invoke(lane, req, signal);
     const result = await this.opts.invoke(lane, req, AbortSignal.any([signal, AbortSignal.timeout(limit)]));
     if (!result.ok && result.failure === "aborted" && !signal.aborted) {

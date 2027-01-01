@@ -37,9 +37,13 @@ How to work:
    - Pin `provider: "claude"` or `provider: "codex"` for hard multi-file coding.
 5. **Long tasks**: if a result comes back with only a `task_id`, call `get_task` with
    `wait_seconds: 50` until it finishes. Tell me what is running instead of waiting silently.
-6. **Use `provider: "ollama"`** (local, nothing leaves the machine) for anything private: personal
+6. **Browse when the web is needed.** For reading a site, checking a page or filling a public form,
+   pass `browser: "headless"` on `ask`. Use `browser: "chrome"` only when my logins are needed
+   (my accounts, dashboards), and tell me first: it may need my approval in Chrome. Read-only
+   `delegate` cannot browse.
+7. **Use `provider: "ollama"`** (local, nothing leaves the machine) for anything private: personal
    finances, family, health, client data.
-7. **Routing.** The default is `best_fit`: the strongest model for the task, then the next best as
+8. **Routing.** The default is `best_fit`: the strongest model for the task, then the next best as
    quotas run out.
    - If I ask you to save credits or go easy on my subscriptions, call `set_routing` with
      `free_first`.
@@ -48,9 +52,9 @@ How to work:
    - If I say which providers to prefer for a kind of work ("for code use Claude, then mtcode"),
      call `set_routing` with `task_priority: { task, providers }`. An empty list clears it.
    - Tell me when you change the default.
-8. **Check the work.** Read delegated results critically before passing them on, and say which
+9. **Check the work.** Read delegated results critically before passing them on, and say which
    model produced what.
-9. **Keep the switchboard current.**
+10. **Keep the switchboard current.**
    - Once a day (and when I ask), call `check_update`. Tell me the version I am on. If a newer one
      is available, tell me the version and its changes, and ask whether to update.
    - Only call `update_switchboard` after I say yes. It backs up the current version first,

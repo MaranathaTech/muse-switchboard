@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { parseOutput } from "./parsers.js";
 import { classifyFailure, parseRetryAfterMs, type FailureKind } from "./signals.js";
-import type { Mode, ProviderSpec } from "./types.js";
+import type { Browser, Mode, ProviderSpec } from "./types.js";
 
 export interface Invocation {
   spec: ProviderSpec;
@@ -9,6 +9,7 @@ export interface Invocation {
   prompt: string;
   model?: string;
   sessionId?: string;
+  browser?: Browser;
 }
 
 export interface Command {
@@ -24,8 +25,10 @@ const fill = (template: string[], key: string, value: string) => template.map((t
 
 export function buildCommand(inv: Invocation): Command {
   const { spec } = inv;
-  const template = spec.modes[inv.mode];
-  if (!template) throw new Error(`${spec.id} does not support ${inv.mode} mode`);
+  const template = inv.browser ? spec.browser?.[inv.browser]?.[inv.mode] : spec.modes[inv.mode];
+  if (!template) {
+    throw new Error(inv.browser ? `${spec.id} has no ${inv.browser} browser for ${inv.mode} mode` : `${spec.id} does not support ${inv.mode} mode`);
+  }
   if (inv.sessionId && !spec.resumeArgs) throw new Error(`${spec.id} does not support session resume`);
   if (spec.promptVia === "arg" && inv.prompt.length > MAX_ARG_PROMPT_CHARS) {
     throw new Error(`${spec.id} takes the prompt as an argument; prompt exceeds ${MAX_ARG_PROMPT_CHARS} characters`);

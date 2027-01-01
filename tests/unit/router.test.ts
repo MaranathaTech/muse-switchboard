@@ -332,3 +332,17 @@ describe("per-model fit", () => {
     ]);
   });
 });
+
+describe("browser requests", () => {
+  const plain = laneFor(spec("plain", { priority: 1 }));
+  const headless = laneFor(spec("headless", { priority: 2, browser: { headless: { ask: [] } } }));
+  const chrome = laneFor(spec("chrome", { priority: 3, browser: { chrome: { ask: [], write: [] } } }));
+
+  it("only routes to providers that offer the requested browser in that mode", () => {
+    const { router } = setup([plain, headless, chrome]);
+    expect(router.plan(req({ browser: "headless" })).lanes.map((l) => l.key)).toEqual(["headless"]);
+    expect(router.plan(req({ browser: "chrome" })).lanes.map((l) => l.key)).toEqual(["chrome"]);
+    expect(router.plan(req({ mode: "write", browser: "headless" })).lanes).toEqual([]);
+    expect(router.plan(req({})).lanes.map((l) => l.key)).toEqual(["plain", "headless", "chrome"]);
+  });
+});

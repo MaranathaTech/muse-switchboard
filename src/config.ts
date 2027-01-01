@@ -4,7 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { MEMORY_SOURCES } from "./memories/memories.js";
 import { builtinProviders } from "./providers/builtins.js";
-import type { ProviderSpec, Tier } from "./providers/types.js";
+import { BROWSERS, type Browser, type ProviderSpec, type Tier } from "./providers/types.js";
 import { STRATEGIES, type Strategy } from "./router/router.js";
 import { assertStrongToken } from "./shared/auth.js";
 import { intEnv, listEnv } from "./shared/env.js";
@@ -27,6 +27,12 @@ const providerSchema = z.object({
   modes: z
     .object({ ask: argList.optional(), agent: argList.optional(), write: argList.optional() })
     .refine((m) => m.ask || m.agent || m.write, "a provider needs at least one mode"),
+  browser: z
+    .object({
+      headless: z.object({ ask: argList.optional(), agent: argList.optional(), write: argList.optional() }).optional(),
+      chrome: z.object({ ask: argList.optional(), agent: argList.optional(), write: argList.optional() }).optional(),
+    })
+    .optional(),
   modelArgs: argList.optional(),
   resumeArgs: argList.optional(),
   defaultModel: z.string().max(200).optional(),
@@ -88,6 +94,8 @@ export interface AppConfig {
   appDir: string;
   /** SWITCHBOARD_SELF_UPDATE: on unless "0". */
   selfUpdate: boolean;
+  /** Browsers Muse may ask providers to drive (SWITCHBOARD_BROWSER); none by default. */
+  browsers: Browser[];
   maxConcurrent: number;
   askTimeoutMs: number;
   attemptTimeoutMs: number;
@@ -164,6 +172,17 @@ function parseMemorySources(value: string | undefined): "all" | string[] {
   return ids;
 }
 
+/** SWITCHBOARD_BROWSER: "all", "headless", "chrome" or a comma list; unset, "0" or "off" for none. */
+function parseBrowsers(value: string | undefined): Browser[] {
+  const v = (value ?? "").trim();
+  if (v === "" || v === "0" || v === "off") return [];
+  if (v === "all") return [...BROWSERS];
+  const ids = v.split(",").map((s) => s.trim()).filter(Boolean);
+  const unknown = ids.filter((id) => !(BROWSERS as readonly string[]).includes(id));
+  if (unknown.length) throw new Error(`SWITCHBOARD_BROWSER names unknown browsers: ${unknown.join(", ")} (known: all, ${BROWSERS.join(", ")})`);
+  return ids as Browser[];
+}
+
 export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<AppConfig> {
   const routing = await loadProviderConfig(env);
   const roots = listEnv(env, "ALLOWED_ROOTS");
@@ -178,6 +197,7 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
     home: env.HOME || os.homedir(),
     appDir: APP_DIR,
     selfUpdate: env.SWITCHBOARD_SELF_UPDATE !== "0",
+    browsers: parseBrowsers(env.SWITCHBOARD_BROWSER),
     maxConcurrent: intEnv(env, "MAX_CONCURRENT_TASKS", 4, 1),
     askTimeoutMs: intEnv(env, "ASK_TIMEOUT_SECONDS", 300, 1) * 1000,
     attemptTimeoutMs: intEnv(env, "ATTEMPT_TIMEOUT_SECONDS", 90, 1) * 1000,

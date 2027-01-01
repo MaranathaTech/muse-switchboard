@@ -3,7 +3,7 @@
 #
 #   scripts/setup.sh                 interactive; asks before vendor installers, sudo and publishing
 #   scripts/setup.sh --yes           accept every default without asking
-#   scripts/setup.sh --roots=DIR[,DIR] --allow-write --memories=all|SOURCE[,SOURCE] --funnel|--no-publish
+#   scripts/setup.sh --roots=DIR[,DIR] --allow-write --memories=all|SOURCE[,SOURCE] --browser=all|headless|chrome --funnel|--no-publish
 #   (publishes on your tailnet only unless --funnel is given)
 #
 # Safe to re-run: every step checks what is already done.
@@ -19,6 +19,7 @@ PUBLISH=tailnet
 ROOTS=""
 WRITE=""
 MEMORIES=""
+BROWSER=""
 for arg in "$@"; do
   case "$arg" in
     --yes | -y) YES=1 ;;
@@ -27,6 +28,7 @@ for arg in "$@"; do
     --roots=*) ROOTS="${arg#--roots=}" ;;
     --allow-write) WRITE=1 ;;
     --memories=*) MEMORIES="${arg#--memories=}" ;;
+    --browser=*) BROWSER="${arg#--browser=}" ;;
     -h | --help) sed -n '2,10p' "$0"; exit 0 ;;
     *) echo "Unknown option: $arg (see --help)" >&2; exit 2 ;;
   esac
@@ -126,11 +128,23 @@ if [[ -z "$MEMORIES" ]]; then
     fi
   fi
 fi
-export ALLOWED_ROOTS="$ROOTS" SWITCHBOARD_ALLOW_WRITE="$WRITE" SWITCHBOARD_MEMORIES="$MEMORIES"
+if [[ -z "$BROWSER" ]]; then
+  BROWSER="$(env_value SWITCHBOARD_BROWSER)"
+  if [[ -z "$BROWSER" || $INTERACTIVE == 1 ]]; then
+    echo "Muse can have agents browse the web: in a throwaway headless browser, or in your real Chrome"
+    echo "with your logins (Claude in Chrome, the mtcode kit's Chrome tools), where sites may ask you to"
+    echo "approve them in Chrome."
+    if ask "Allow the headless browser?" "$([[ "$BROWSER" == all || "$BROWSER" == *headless* ]] && echo y || echo n)"; then h=1; else h=0; fi
+    if ask "Allow your real Chrome, with your logins?" "$([[ "$BROWSER" == all || "$BROWSER" == *chrome* ]] && echo y || echo n)"; then c=1; else c=0; fi
+    case "$h$c" in 11) BROWSER=all ;; 10) BROWSER=headless ;; 01) BROWSER=chrome ;; *) BROWSER=off ;; esac
+  fi
+fi
+export ALLOWED_ROOTS="$ROOTS" SWITCHBOARD_ALLOW_WRITE="$WRITE" SWITCHBOARD_MEMORIES="$MEMORIES" SWITCHBOARD_BROWSER="$BROWSER"
 if [[ -f "$ENV_FILE" ]]; then
   set_env_value ALLOWED_ROOTS "$ROOTS"
   set_env_value SWITCHBOARD_ALLOW_WRITE "$WRITE"
   set_env_value SWITCHBOARD_MEMORIES "$MEMORIES"
+  set_env_value SWITCHBOARD_BROWSER "$BROWSER"
 fi
 SKIP_BUILD=1 scripts/install-service.sh
 

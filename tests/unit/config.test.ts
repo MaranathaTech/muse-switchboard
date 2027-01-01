@@ -54,6 +54,7 @@ describe("loadConfig", () => {
       writeProviders: [],
       memorySources: [],
       selfUpdate: true,
+      browsers: [],
       tierOrder: ["subscription", "free"],
       maxAttempts: 4,
     });
@@ -80,6 +81,17 @@ describe("loadConfig", () => {
     const bad = path.join(dir, "bad.json");
     await writeFile(bad, "{nope");
     await expect(loadConfig({ SWITCHBOARD_TOKEN: TOKEN, SWITCHBOARD_CONFIG: bad })).rejects.toThrow(/not valid JSON/);
+  });
+
+  it("allows browsers only when opted in", async () => {
+    const dir = await tmp();
+    const load = (value?: string) =>
+      loadConfig({ SWITCHBOARD_TOKEN: TOKEN, SWITCHBOARD_CONFIG: "", XDG_CONFIG_HOME: dir, ALLOWED_ROOTS: dir, SWITCHBOARD_BROWSER: value });
+    for (const off of [undefined, "", "0", "off"]) expect((await load(off)).browsers).toEqual([]);
+    expect((await load("all")).browsers).toEqual(["headless", "chrome"]);
+    expect((await load("headless")).browsers).toEqual(["headless"]);
+    expect((await load("chrome,headless")).browsers).toEqual(["chrome", "headless"]);
+    await expect(load("firefox")).rejects.toThrow(/SWITCHBOARD_BROWSER.*firefox/);
   });
 
   it("shares memories only when opted in, for every source or a listed few", async () => {

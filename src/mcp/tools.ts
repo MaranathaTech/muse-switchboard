@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { MEMORY_SOURCES } from "../memories/memories.js";
+import { BROWSERS } from "../providers/types.js";
 import { STRATEGIES } from "../router/router.js";
 import { RequestError, type Switchboard } from "../service.js";
 import { VERSION } from "../shared/version.js";
@@ -24,6 +25,12 @@ const wait = z
   .max(MAX_WAIT_SECONDS)
   .optional()
   .describe(`Seconds to wait for the result before returning a task_id to poll (default ${MAX_WAIT_SECONDS})`);
+const browser = z
+  .enum(BROWSERS)
+  .optional()
+  .describe(
+    "Drive a browser for web tasks: headless (throwaway profile, no logins) or chrome (the user's real Chrome with their logins; sites may need the user's approval in Chrome, and Claude sees only its own tab group). Only when the switchboard allows it.",
+  );
 const routing = {
   provider: id.optional().describe("Pin one provider id from switchboard_providers; omit to auto-route"),
   model: model.optional().describe("Model for the chosen provider, e.g. opus, gemini-2.5-pro, opencode/<model>-free"),
@@ -96,7 +103,7 @@ export function buildMcpServer(sb: Switchboard, maxPromptChars: number): McpServ
       title: "Ask another AI",
       description:
         "Send a self-contained question to another AI model (no file access). Routes by the current strategy (see set_routing) and fails over to the next choice when a provider is rate-limited. Use for drafts, second opinions, research summaries and offloading bulk work.",
-      inputSchema: { prompt, ...routing, exclude: z.array(id).max(20).optional(), wait_seconds: wait },
+      inputSchema: { prompt, ...routing, browser, exclude: z.array(id).max(20).optional(), wait_seconds: wait },
     },
     guard(async (a) => settle(sb.ask(a), a.wait_seconds)),
   );
@@ -112,6 +119,7 @@ export function buildMcpServer(sb: Switchboard, maxPromptChars: number): McpServ
         cwd: z.string().min(1).max(4096).optional().describe("Project path, absolute or relative to the first allowed root (see list_projects)"),
         mode: z.enum(["agent", "write"]).default("agent"),
         ...routing,
+        browser,
         session_id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/).optional().describe("Continue an earlier session; requires provider"),
         wait_seconds: wait,
       },
@@ -126,6 +134,7 @@ export function buildMcpServer(sb: Switchboard, maxPromptChars: number): McpServ
           model: a.model,
           task: a.task,
           strategy: a.strategy,
+          browser: a.browser,
           sessionId: a.session_id,
         }),
         a.wait_seconds,

@@ -262,6 +262,7 @@ Environment (`~/.config/muse-switchboard/env` for the service):
 | `SWITCHBOARD_TOKEN` | required | Bearer token, at least 32 characters (`node dist/cli.js token`) |
 | `SWITCHBOARD_HOST` / `SWITCHBOARD_PORT` | `127.0.0.1` / `8790` | Listen address. Keep it on loopback; Tailscale Serve/Funnel proxies to it |
 | `ALLOWED_ROOTS` | `$HOME` | Comma-separated directories `delegate` may work in |
+| `SWITCHBOARD_BROWSER` | `off` | `headless`, `chrome` or `all`: which browsers `ask` and write-mode `delegate` may drive |
 | `SWITCHBOARD_SELF_UPDATE` | `1` | `0` stops `update_switchboard` from updating (checks still work) |
 | `SWITCHBOARD_BUG_REPORTS` | `1` | `0` stops failed updates from filing a GitHub issue |
 | `SWITCHBOARD_MEMORIES` | `0` | `all` shares every memory source with Muse; a comma list such as `claude,projects` shares only those |
@@ -287,6 +288,24 @@ The optional config file ([switchboard.example.json](switchboard.example.json)) 
 
 Vendors change CLI flags often. When a provider starts failing in `probe`, fix its `modes` in the
 config file rather than in code.
+
+### Browsing
+
+With `SWITCHBOARD_BROWSER` set, `ask` and write-mode `delegate` take `browser: "headless"` or
+`"chrome"`, and only providers that can drive that browser are picked:
+
+| Browser | Providers | What it is |
+|---|---|---|
+| `headless` | `mtcode`, `openrouter` | The kit's `mtcode-browse.ts`: headless Chrome with a throwaway profile and no logins |
+| `chrome` | `claude`, `mtcode`, `openrouter` | Your real Chrome, with your logins: Claude in Chrome (it sees only its own tab group) or the kit's `chrome_*` tools |
+
+- Real Chrome runs with your logins, so only allow it if you're comfortable with that. New sites and
+  consequential actions may wait for your approval in Chrome, so a task can stall until it times
+  out if nobody is at the machine.
+- The kit browses through its `auto-build` agent, still headless (no pushes, no approval prompts).
+  Claude keeps `--strict-mcp-config`, so your other MCP servers stay out.
+- Read-only `delegate` cannot browse. Browsing calls skip the 90-second per-attempt limit; the
+  task's own timeout still applies.
 
 ### Sharing memories with Muse
 

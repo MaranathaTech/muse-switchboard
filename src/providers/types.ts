@@ -3,6 +3,10 @@ export type Tier = "free" | "subscription" | "local";
 /** ask = answer only, no tools; agent = read-only tools inside cwd; write = may edit files inside cwd. */
 export type Mode = "ask" | "agent" | "write";
 
+/** headless: a throwaway browser profile. chrome: the user's real Chrome, with their logins. */
+export type Browser = "headless" | "chrome";
+export const BROWSERS: readonly Browser[] = ["headless", "chrome"];
+
 export type ParserId = "claude-json" | "gemini-json" | "opencode-jsonl" | "text";
 
 export interface Limits {
@@ -40,6 +44,8 @@ export interface ProviderSpec {
   cooldownSeconds: number;
   /** 0-10 fit per task tag (code, reasoning, research, long-context, writing, fast, private); `default` covers the rest. */
   quality: Record<string, number>;
+  /** Arg templates that replace `modes` when a request asks for a browser. */
+  browser?: Partial<Record<Browser, Partial<Record<Mode, string[]>>>>;
   /** Per-model fit scores by glob (e.g. "z-ai/*"), applied in order over the size-adjusted provider scores. */
   modelQuality?: Record<string, Record<string, number>>;
   /** Extra environment for this CLI; `{stateDir}` expands to the switchboard state directory. */

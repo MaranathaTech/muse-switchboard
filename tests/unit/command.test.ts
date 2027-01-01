@@ -99,3 +99,27 @@ describe("openrouter free provider", () => {
     expect(lines.map((l) => pattern.exec(l)?.[1]).filter(Boolean)).toEqual(["z-ai/glm-5.3:free", "nvidia/nemotron-3-ultra-550b-a55b:free"]);
   });
 });
+
+describe("browser access", () => {
+  it("runs mtcode's auto-build for headless or Chrome browsing, in ask and write", () => {
+    const s = spec("mtcode");
+    for (const browser of ["headless", "chrome"] as const) {
+      for (const mode of ["ask", "write"] as const) {
+        expect(buildCommand({ spec: s, mode, prompt: "q", browser }).args, `${browser} ${mode}`).toEqual(["run", "--archived", "--format", "json", "--agent", "auto-build"]);
+      }
+    }
+    expect(spec("openrouter").browser?.headless?.ask).toContain("auto-build");
+  });
+
+  it("turns on Claude in Chrome, limited to its tools, and never loads the user's other MCP servers", () => {
+    const ask = buildCommand({ spec: spec("claude"), mode: "ask", prompt: "q", browser: "chrome" }).args;
+    expect(ask).toEqual(expect.arrayContaining(["--chrome", "--strict-mcp-config", "--allowedTools", "mcp__claude-in-chrome__*"]));
+    expect(ask).not.toContain("--tools");
+    expect(spec("claude").browser?.headless).toBeUndefined();
+  });
+
+  it("refuses a browser the provider does not offer for that mode", () => {
+    expect(() => buildCommand({ spec: spec("claude"), mode: "ask", prompt: "q", browser: "headless" })).toThrow(/headless browser/);
+    expect(() => buildCommand({ spec: spec("codex"), mode: "ask", prompt: "q", browser: "chrome" })).toThrow(/chrome browser/);
+  });
+});
