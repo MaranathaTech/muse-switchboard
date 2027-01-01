@@ -47,13 +47,23 @@ describe("service templates", () => {
 
   it("renders the systemd unit", async () => {
     const out = path.join(await tmp(), "unit.service");
-    await run(process.execPath, [RENDER, UNIT, out, "NODE=/usr/bin/node", "APP_DIR=/srv/sb"]);
-    expect(await readFile(out, "utf8")).toContain("ExecStart=/usr/bin/node /srv/sb/dist/cli.js serve");
+    await run(process.execPath, [RENDER, UNIT, out, "--systemd", "NODE=/usr/bin/node", "APP_DIR=/srv/sb", "ENV_FILE=/home/me/.config/muse-switchboard/env"]);
+    const unit = await readFile(out, "utf8");
+    expect(unit).toContain('ExecStart="/usr/bin/node" "/srv/sb/dist/cli.js" serve');
+    expect(unit).toContain("EnvironmentFile=/home/me/.config/muse-switchboard/env");
+  });
+
+  it("quotes and escapes systemd values with spaces, % and $", async () => {
+    const out = path.join(await tmp(), "unit.service");
+    await run(process.execPath, [RENDER, UNIT, out, "--systemd", "NODE=/opt/my node/bin/node", "APP_DIR=/srv/100% $HOME sb", "ENV_FILE=/x/50%/env"]);
+    const unit = await readFile(out, "utf8");
+    expect(unit).toContain('ExecStart="/opt/my node/bin/node" "/srv/100%% $$HOME sb/dist/cli.js" serve');
+    expect(unit).toContain("EnvironmentFile=/x/50%%/env");
   });
 
   it("refuses to leave a placeholder unfilled", async () => {
     const out = path.join(await tmp(), "unit.service");
-    await expect(run(process.execPath, [RENDER, UNIT, out, "NODE=/usr/bin/node"])).rejects.toThrow(/Unfilled placeholder @APP_DIR@/);
+    await expect(run(process.execPath, [RENDER, UNIT, out, "--systemd", "NODE=/usr/bin/node", "ENV_FILE=/e"])).rejects.toThrow(/Unfilled placeholder @APP_DIR@/);
   });
 });
 
@@ -88,6 +98,31 @@ describe("scripts/lib.sh", () => {
     expect(await readFile(file, "utf8")).toBe(
       "SWITCHBOARD_TOKEN=abc\nALLOWED_ROOTS=/new/a,/new b\n# comment\nSWITCHBOARD_ALLOW_WRITE=1\n",
     );
+  });
+
+  it("keeps one line per key, refuses line breaks in values, and strips quotes when reading", async () => {
+    const home = await tmp();
+    const file = path.join(home, ".config/muse-switchboard/env");
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, 'SWITCHBOARD_ALLOW_WRITE=0\nOTHER=1\nSWITCHBOARD_ALLOW_WRITE=1\nSWITCHBOARD_PORT="8791"\n');
+    const env = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home };
+    await sh("set_env_value SWITCHBOARD_ALLOW_WRITE 0", env);
+    expect(await readFile(file, "utf8")).toBe('SWITCHBOARD_ALLOW_WRITE=0\nOTHER=1\nSWITCHBOARD_PORT="8791"\n');
+    await expect(sh('set_env_value OTHER "$(printf "a\\nEVIL=1")"', env)).rejects.toThrow(/line break/);
+    expect(await sh("env_value SWITCHBOARD_PORT", env)).toBe("8791");
+  });
+
+  it("detects whether Tailscale currently publishes on the internet", async () => {
+    const dir = await tmp();
+    const fake = path.join(dir, "tailscale");
+    const mode = async (json: string) => {
+      await writeFile(fake, `#!/bin/sh\necho '${json}'\n`);
+      await chmod(fake, 0o755);
+      return sh(`current_publish_mode "${fake}"`, { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: dir });
+    };
+    expect(await mode('{"AllowFunnel":{"box:443":true}}')).toBe("funnel");
+    expect(await mode('{"TCP":{"443":{}}}')).toBe("tailnet");
+    expect(await mode("not json")).toBe("tailnet");
   });
 
   it("reads single values from the env file without sourcing it", async () => {

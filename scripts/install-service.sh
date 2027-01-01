@@ -49,8 +49,8 @@ fi
 install_systemd() {
   local unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
   mkdir -p "$unit_dir"
-  node scripts/render-template.mjs deploy/systemd/muse-switchboard.service "$unit_dir/muse-switchboard.service" \
-    "NODE=$NODE" "APP_DIR=$APP_DIR"
+  node scripts/render-template.mjs deploy/systemd/muse-switchboard.service "$unit_dir/muse-switchboard.service" --systemd \
+    "NODE=$NODE" "APP_DIR=$APP_DIR" "ENV_FILE=$ENV_FILE"
   systemctl --user daemon-reload
   systemctl --user enable muse-switchboard.service
   systemctl --user restart muse-switchboard.service

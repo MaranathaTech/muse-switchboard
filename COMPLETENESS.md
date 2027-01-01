@@ -28,8 +28,8 @@ Status of muse-switchboard as of 2026-12-31.
 - Hardening round 5 (tasks and fleet): time-based task cursors with reset, prompt remote cancel,
   coalesced digest saves with byte caps, worker session-id checks. Unit tested; not yet run against
   a real worker machine.
-- An adversarial review (2027-01-01) found 12 issues; all are fixed with tests except step
-  timeouts in `self-update.sh` (a hung step now holds its pid lock instead).
+- An adversarial review (2027-01-01) found 12 issues, and hardening rounds have found more; all are
+  fixed with tests, including step time limits in `self-update.sh`.
 - Automatic updates (idle-only, six-hourly, no retry of a rolled-back version): unit/integration
   tested; not yet seen installing a real release.
 - Served instructions (`get_instructions`) and self-update (`check_update`, `update_switchboard`)

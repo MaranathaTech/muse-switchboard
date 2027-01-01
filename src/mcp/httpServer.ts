@@ -56,7 +56,7 @@ export function createHttpServer(sb: Switchboard, opts: HttpOptions): Server {
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? "/", "http://switchboard");
-    if (url.pathname === "/health" && req.method === "GET") return sendJson(res, 200, { ok: true, version: VERSION });
+    if (url.pathname === "/health" && req.method === "GET") return sendJson(res, 200, { ok: true, version: VERSION, tasks: sb.tasks.stats() });
     if (url.pathname === "/mcp") return handleMcp(req, res);
     throw new HttpError(404, "Not found");
   }

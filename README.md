@@ -182,14 +182,20 @@ the internet. It is safe to re-run. The seven steps:
    Muse may work in, whether agents may edit files, whether to share memories, which browsers to
    allow and whether to install updates automatically.
 6. Publishes it on your tailnet with Tailscale Serve (`--funnel` publishes on the internet instead).
+   A re-run keeps an existing Funnel publish unless you pass `--tailnet`.
 7. Tests every provider, prints the Muse connection steps, and offers to copy the token to your
    clipboard.
 
 Options: `--yes` (accept every default), `--roots=DIR[,DIR]`, `--allow-write`,
 `--memories=all|SOURCE[,SOURCE]`, `--browser=all|headless|chrome`, `--no-auto-update`,
-`--funnel`, `--no-publish` and `--worker`. To install less: `--no-ai-tools`,
+`--funnel`, `--tailnet`, `--no-publish` and `--worker`. To install less: `--no-ai-tools`,
 `--skip-tools=claude,ollama` (ids as in `doctor`), `--no-mtcode` and `--no-deps` (only check for
 Node, git and Tailscale).
+
+Two things to know about the Node install: its checksum list (`SHASUMS256.txt`) comes from the same
+nodejs.org server as the download, so it guards against a broken download, not a compromised
+server. And setup points npm's global installs at `~/.local` (`npm config set prefix`, written to
+`~/.npmrc`), which can conflict with a version manager such as nvm.
 
 The steps are also available on their own:
 
@@ -248,9 +254,15 @@ running, the service checks upstream and updates itself. `SWITCHBOARD_AUTO_UPDAT
 service:
 
 1. Backs up the current build and commit to `~/.local/state/muse-switchboard/backups/` (the three
-   newest are kept).
-2. Fast-forwards the checkout to its upstream branch, then runs `npm ci`, the build and the tests.
-3. Restarts the service and waits for the new version to answer.
+   newest are kept). If the backup can't be written, it stops before changing anything.
+2. Fast-forwards the checkout to its upstream branch, then runs `npm ci`, the build and the tests,
+   each limited to 20 minutes. The working `node_modules` is kept aside until the new one is in
+   place.
+3. Waits until no tasks are running or queued (up to 30 minutes, then restarts anyway), restarts
+   the service and waits for the new version to answer.
+
+Only one update runs at a time. If the updater itself dies mid-run (a reboot, say), the service
+rolls it back the next time it starts.
 
 If any step fails, it restores the backup, restarts the old version and files a GitHub issue on
 MaranathaTech/muse-switchboard. The issue has the versions, OS, failed step and the last lines of

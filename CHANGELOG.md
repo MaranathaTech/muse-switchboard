@@ -7,6 +7,20 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- Self-update (hardening round 7): only one updater runs at a time (an in-process guard plus a lock
+  in the script); a failed backup stops before anything changes, and a rollback with no backed-up
+  build rebuilds; the working `node_modules` is kept aside so a failed `npm ci` no longer leaves
+  the service without dependencies; an updater killed mid-run is rolled back by `--recover` when
+  the service starts or checks for updates; the restart waits for running tasks (up to 30 minutes;
+  `/health` now reports task counts); install, build and test are limited to 20 minutes each;
+  the status file is written with JSON.stringify and git runs without a shell, so a hostile
+  version or branch name can't change either.
+- The update health check reads the port from the env file the service uses (`XDG_CONFIG_HOME`)
+  and strips quotes; the systemd unit's env file path follows `XDG_CONFIG_HOME`, and its
+  `ExecStart` paths are quoted and escaped.
+- `set_env_value` keeps one line per key and refuses values with line breaks; `env_value` strips
+  quotes as systemd and node do.
+- Re-running `setup.sh` keeps an existing Funnel publish unless `--tailnet` is passed.
 - The task_updates cursor never goes backwards after a crash: seqs are time-based (microseconds,
   or one more than the last). A cursor the switchboard doesn't know gets everything held with
   `reset: true`.

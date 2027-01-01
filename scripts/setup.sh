@@ -4,7 +4,8 @@
 #   scripts/setup.sh                 installs every dependency and AI tool; asks about settings, sudo and publishing
 #   scripts/setup.sh --yes           accept every default without asking
 #   scripts/setup.sh --roots=DIR[,DIR] --allow-write --memories=all|SOURCE[,SOURCE] --browser=all|headless|chrome --no-auto-update --funnel|--no-publish
-#   (publishes on your tailnet only unless --funnel is given)
+#   (publishes on your tailnet only unless --funnel is given; a re-run keeps an existing Funnel publish
+#   unless --tailnet is given)
 #   scripts/setup.sh --no-ai-tools | --skip-tools=ID[,ID] | --no-mtcode | --no-deps
 #                                    opt out of installing AI tools, some of them, the mtcode kit, or dependencies
 #   scripts/setup.sh --worker        a spare machine for a fleet hub: same install, hub instructions at the end
@@ -19,7 +20,7 @@ cd "$APP_DIR"
 
 YES=0
 WORKER=0
-PUBLISH=tailnet
+PUBLISH=""
 ROOTS=""
 WRITE=""
 MEMORIES=""
@@ -33,6 +34,7 @@ for arg in "$@"; do
     --yes | -y) YES=1 ;;
     --worker) WORKER=1 ;;
     --funnel) PUBLISH=funnel ;;
+    --tailnet) PUBLISH=tailnet ;;
     --no-publish) PUBLISH=none ;;
     --roots=*) ROOTS="${arg#--roots=}" ;;
     --allow-write) WRITE=1 ;;
@@ -43,7 +45,7 @@ for arg in "$@"; do
     --skip-tools=*) SKIP_TOOLS="${arg#--skip-tools=}" ;;
     --no-mtcode) NO_MTCODE=1 ;;
     --no-deps) NO_DEPS=1 ;;
-    -h | --help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "Unknown option: $arg (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -236,6 +238,13 @@ fi
 
 URL=""
 step "6/7 Publishing with Tailscale"
+if [[ -z "$PUBLISH" ]]; then
+  PUBLISH=tailnet
+  if [[ -n "$TS" && "$(current_publish_mode "$TS")" == funnel ]]; then
+    PUBLISH=funnel
+    echo "Keeping the existing public (Funnel) publish; pass --tailnet to switch to tailnet only."
+  fi
+fi
 if [[ -z "$TS" ]]; then
   echo "Skipped: Tailscale is not installed."
 elif [[ $PUBLISH == none ]]; then

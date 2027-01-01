@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { APP_DIR } from "../shared/version.js";
@@ -54,6 +54,8 @@ export interface UpdaterOptions {
 /** Checks the checkout against its upstream branch and starts scripts/self-update.sh. */
 export class Updater {
   private readonly statusFile: string;
+  private starting = false;
+  private recoveryLaunched = false;
 
   constructor(private readonly opts: UpdaterOptions) {
     this.statusFile = path.join(opts.stateDir, "update-status.json");
@@ -79,6 +81,7 @@ export class Updater {
   }
 
   async check(): Promise<UpdateCheck> {
+    await this.recoverIfNeeded();
     const pkgVersion = JSON.parse(await readFile(path.join(this.opts.appDir, "package.json"), "utf8")).version as string;
     const lastUpdate = await this.lastUpdate();
     const none = (reason: string): UpdateCheck => ({
@@ -137,19 +140,54 @@ export class Updater {
     return { started: true, to: r.to };
   }
 
-  async start(): Promise<{ started: true; from: VersionRef; to: VersionRef }> {
+  /**
+   * An updater that died mid-run (reboot, OOM, kill) leaves a "running" status with a dead pid and a half-
+   * updated checkout: start `self-update.sh --recover` once, which rolls back to the backup.
+   */
+  async recoverIfNeeded(): Promise<boolean> {
+    if (this.recoveryLaunched) return false;
     const last = await this.lastUpdate();
-    if (last?.state === "running" && (last.pid ? alive(last.pid) : Date.now() - Date.parse(last.startedAt ?? "") < STALE_RUN_MS)) {
-      throw new Error("An update is already running; check_update shows its progress");
+    if (last?.state !== "running" || !last.pid || alive(last.pid)) return false;
+    this.recoveryLaunched = true;
+    (this.opts.launch ?? launchDetached)([path.join(APP_DIR, "scripts", "self-update.sh"), "--recover", this.opts.appDir, this.opts.stateDir]);
+    return true;
+  }
+
+  async start(): Promise<{ started: true; from: VersionRef; to: VersionRef }> {
+    // One start at a time in this process; the script holds its own lock across processes.
+    if (this.starting) throw new Error("An update is already starting; check_update shows its progress");
+    this.starting = true;
+    try {
+      const last = await this.lastUpdate();
+      if (last?.state === "running" && (last.pid ? alive(last.pid) : Date.now() - Date.parse(last.startedAt ?? "") < STALE_RUN_MS)) {
+        throw new Error("An update is already running; check_update shows its progress");
+      }
+      const previous = await readFile(this.statusFile, "utf8").catch(() => undefined);
+      // Claim the update before the slow fetch in check(), so another process sees it as running.
+      await this.writeStatus({ state: "running", step: "checking", startedAt: new Date().toISOString(), pid: process.pid });
+      let c: UpdateCheck;
+      try {
+        c = await this.check();
+        if (!c.updateAvailable) throw new Error(`Already up to date (${c.current.version}, ${c.current.commit})${c.reason ? `: ${c.reason}` : ""}`);
+        if (!c.canUpdate) throw new Error(`Cannot update: ${c.reason}`);
+      } catch (err) {
+        if (previous === undefined) await rm(this.statusFile, { force: true });
+        else await writeFile(this.statusFile, previous);
+        throw err;
+      }
+      await this.writeStatus({ state: "running", step: "starting", from: c.current, to: c.latest, startedAt: new Date().toISOString(), pid: process.pid });
+      (this.opts.launch ?? launchDetached)([path.join(APP_DIR, "scripts", "self-update.sh"), this.opts.appDir, this.opts.stateDir]);
+      return { started: true, from: c.current, to: c.latest! };
+    } finally {
+      this.starting = false;
     }
-    const c = await this.check();
-    if (!c.updateAvailable) throw new Error(`Already up to date (${c.current.version}, ${c.current.commit})${c.reason ? `: ${c.reason}` : ""}`);
-    if (!c.canUpdate) throw new Error(`Cannot update: ${c.reason}`);
-    const status: UpdateStatus = { state: "running", step: "starting", from: c.current, to: c.latest, startedAt: new Date().toISOString() };
+  }
+
+  private async writeStatus(status: UpdateStatus): Promise<void> {
     await mkdir(this.opts.stateDir, { recursive: true });
-    await writeFile(this.statusFile, JSON.stringify(status));
-    (this.opts.launch ?? launchDetached)([path.join(APP_DIR, "scripts", "self-update.sh"), this.opts.appDir, this.opts.stateDir]);
-    return { started: true, from: c.current, to: c.latest! };
+    const tmp = `${this.statusFile}.${process.pid}.${Date.now()}.tmp`;
+    await writeFile(tmp, JSON.stringify(status));
+    await rename(tmp, this.statusFile);
   }
 }
 

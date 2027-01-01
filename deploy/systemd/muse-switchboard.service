@@ -5,8 +5,8 @@ After=network-online.target
 
 [Service]
 Type=simple
-EnvironmentFile=%h/.config/muse-switchboard/env
-ExecStart=@NODE@ @APP_DIR@/dist/cli.js serve
+EnvironmentFile=@ENV_FILE@
+ExecStart="@NODE@" "@APP_DIR@/dist/cli.js" serve
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

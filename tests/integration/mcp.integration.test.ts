@@ -86,7 +86,7 @@ describe("MCP over HTTP", () => {
   it("serves an unauthenticated health check", async () => {
     const res = await fetch(`${baseUrl}/health`);
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ ok: true });
+    expect(await res.json()).toMatchObject({ ok: true, tasks: { running: expect.any(Number), queued: expect.any(Number) } });
   });
 
   it("rejects missing and wrong tokens", async () => {

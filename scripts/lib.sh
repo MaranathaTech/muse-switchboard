@@ -28,23 +28,50 @@ tailscale_bin() {
   fi
 }
 
-# Reads one KEY=value from the env file without sourcing it.
+# Reads one KEY=value from the env file without sourcing it. The last line wins and surrounding quotes
+# are stripped, as systemd and `node --env-file` do.
 env_value() {
   [[ -f "$ENV_FILE" ]] || return 0
-  sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1
+  local v
+  v="$(sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1)"
+  case "$v" in
+    \"*\") v="${v#\"}"; v="${v%\"}" ;;
+    \'*\') v="${v#\'}"; v="${v%\'}" ;;
+  esac
+  printf '%s\n' "$v"
 }
 
-# Sets KEY=value in the env file, replacing an existing line. Uses node (always present) for portability.
+# Sets KEY=value in the env file: the first line for KEY is replaced in place and any later duplicates are
+# removed (readers take the last line, so a leftover duplicate would win). Values with line breaks are
+# refused. Uses node.
 set_env_value() {
   node -e '
     const fs = require("fs");
     const [file, key, value] = process.argv.slice(1);
-    let text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-    const line = new RegExp("^" + key + "=.*$", "m");
-    if (line.test(text)) text = text.replace(line, () => key + "=" + value);
-    else text += (text && !text.endsWith("\n") ? "\n" : "") + key + "=" + value + "\n";
-    fs.writeFileSync(file, text, { mode: 0o600 });
+    if (/[\r\n]/.test(value)) { console.error("set_env_value: " + key + " must not contain a line break"); process.exit(1); }
+    const lines = (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "").split("\n").filter((l, i, all) => !(l === "" && i === all.length - 1));
+    let done = false;
+    const kept = [];
+    for (const l of lines) {
+      if (!l.startsWith(key + "=")) kept.push(l);
+      else if (!done) { kept.push(key + "=" + value); done = true; }
+    }
+    if (!done) kept.push(key + "=" + value);
+    fs.writeFileSync(file, kept.join("\n") + "\n", { mode: 0o600 });
   ' "$ENV_FILE" "$1" "$2"
+}
+
+# current_publish_mode <tailscale bin>: "funnel" if Tailscale currently publishes this machine on the
+# internet, otherwise "tailnet".
+current_publish_mode() {
+  "$1" serve status --json 2>/dev/null | node -e '
+    let s = "";
+    process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      let on = false;
+      try { on = Object.values(JSON.parse(s).AllowFunnel || {}).some(Boolean); } catch {}
+      console.log(on ? "funnel" : "tailnet");
+    });
+  '
 }
 
 # Vendor-installed CLIs, one per line: bin|label|install command. Empty command = not installable here.
