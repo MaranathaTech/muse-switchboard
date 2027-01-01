@@ -26,7 +26,7 @@ fi
 [[ "${SKIP_VENDOR_HINTS:-0}" == 1 ]] && exit 0
 
 echo
-echo "Also supported, from vendor installers (scripts/setup.sh offers to run these for you):"
+echo "Also supported, from vendor installers (scripts/setup.sh installs these for you):"
 vendor_tools | while IFS='|' read -r bin label cmd; do
   command -v "$bin" >/dev/null 2>&1 && continue
   printf '  %-9s %s\n            %s\n' "$bin" "$label" "${cmd:-install it from the vendor website}"
