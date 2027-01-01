@@ -225,12 +225,23 @@ export class Router {
       this.penalize(lane, failure, result);
 
       if (failure === "aborted") break;
-      if (failure === "error" && req.mode !== "ask") break;
+      // A write attempt may already have changed files: never hand the same tree to a second agent unless
+      // the first one never started. The cooldown above still routes new tasks elsewhere. Read-only agent
+      // mode changes nothing, so it keeps failing over (except on a plain error, as before).
+      if (req.mode === "write" && failure !== "unavailable") {
+        return done({
+          ok: false,
+          sessionId: result.sessionId,
+          ...(result.retryAfterMs ? { retryAfterMs: result.retryAfterMs } : {}),
+          error: `${lane.key} failed (${failure}): ${result.error ?? failure}. The working tree may be partly edited by ${lane.provider.id}; check it before delegating again.`,
+        });
+      }
+      if (failure === "error" && req.mode === "agent") break;
       if (signal.aborted) break;
       if (index < lanes.length - 1 && attempts.length < maxAttempts) report("failed-over", lane);
     }
 
-    if (last?.failure === "aborted" || (last && last.failure === "error" && req.mode !== "ask")) {
+    if (last?.failure === "aborted" || (last?.failure === "error" && req.mode === "agent")) {
       return done({ ok: false, error: last.error, sessionId: last.sessionId });
     }
     return done({

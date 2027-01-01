@@ -368,7 +368,12 @@ The worker URL must be `https`, or plain `http` only for loopback and Tailscale 
 where two hubs list each other, never loops: calls from a hub don't fan out again.
 
 Each worker keeps its own settings: write access, browsers and allowed folders are enforced on the
-machine doing the work. Memory sharing stays on the hub.
+machine doing the work. The hub applies its own write and browser settings first, so remote work
+must pass both. Memory sharing stays on the hub.
+
+A failed write task is never handed to a second agent (the first may have edited files), locally or
+across the fleet; the error says so. A browser task can hold a process slot until its ask or task
+timeout, for example while a Chrome approval waits.
 
 ### Browsing
 

@@ -169,7 +169,7 @@ function tail(text: string, chars = 1500): string {
 }
 
 /** Turn a finished CLI process into an attempt result, classifying failures so the router can fail over. */
-export function interpretProcess(spec: ProviderSpec, proc: ProcessResult): AttemptResult {
+export function interpretProcess(spec: ProviderSpec, proc: ProcessResult, mode: Mode = "ask"): AttemptResult {
   if (proc.spawnError) return { ok: false, failure: "unavailable", error: `could not start ${spec.bin}: ${proc.spawnError}` };
   if (proc.aborted) return { ok: false, failure: "aborted", error: proc.aborted };
 
@@ -177,7 +177,9 @@ export function interpretProcess(spec: ProviderSpec, proc: ProcessResult): Attem
   if (proc.exitCode === 0 && !parsed.error) {
     return { ok: true, text: parsed.text, sessionId: parsed.sessionId, costUsd: parsed.costUsd };
   }
-  const combined = `${parsed.error ?? ""}\n${proc.stderr}\n${proc.stdout.slice(-4000)}`;
+  // An agent's stdout is its own account of the work ("added a rate limit…"); only the error field and
+  // stderr say why a run failed. Ask-mode stdout is short and error-only output is common, so keep it there.
+  const combined = mode === "ask" ? `${parsed.error ?? ""}\n${proc.stderr}\n${proc.stdout.slice(-4000)}` : `${parsed.error ?? ""}\n${proc.stderr}`;
   const failure = classifyFailure(combined);
   return {
     ok: false,

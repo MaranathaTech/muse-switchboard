@@ -79,7 +79,17 @@ export function mergeProviders(overrides: Record<string, Record<string, unknown>
   const ids = [...new Set([...builtins.map((b) => b.id), ...Object.keys(overrides)])];
   return ids.map((id) => {
     const base = builtins.find((b) => b.id === id) ?? { label: id };
-    const merged = { ...base, ...overrides[id], id };
+    const over = overrides[id] ?? {};
+    const merged: Record<string, unknown> = { ...base, ...over, id };
+    // env and browserEnv merge key by key: a config adding HTTPS_PROXY must not drop a built-in
+    // variable such as MTCODE_HEADLESS.
+    const baseRec = base as Record<string, unknown>;
+    if (over.env && baseRec.env) merged.env = { ...(baseRec.env as object), ...(over.env as object) };
+    if (over.browserEnv && baseRec.browserEnv) {
+      const b = baseRec.browserEnv as Record<string, object | undefined>;
+      const o = over.browserEnv as Record<string, object | undefined>;
+      merged.browserEnv = Object.fromEntries([...new Set([...Object.keys(b), ...Object.keys(o)])].map((k) => [k, { ...b[k], ...o[k] }]));
+    }
     const parsed = providerSchema.safeParse(merged);
     if (!parsed.success) throw new Error(`Invalid provider "${id}": ${z.prettifyError(parsed.error)}`);
     return parsed.data as ProviderSpec;

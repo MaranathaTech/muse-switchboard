@@ -78,10 +78,17 @@ scripts/              self-update.sh (backup, ff-merge, ci, build, test, restart
   - `auth` cools down the whole provider for an hour.
   - `unavailable` (binary missing) cools down the provider for 10 minutes.
   - `timeout` (ask mode only) cools down the lane for 30 minutes.
-  - `error` gets no cooldown. It fails over in ask mode only, so a write task is never retried on
-    a second agent.
+  - `error` gets no cooldown. It fails over in ask mode only.
+  - **Write mode never fails over** except on `unavailable` (the agent never started): the first agent
+    may have edited files. Every other failure still applies its cooldown, then the task ends with an
+    error saying the tree may be partly edited. This holds for fleet lanes too. Read-only agent mode
+    keeps failing over (except on `error`).
 - `classifyFailure` is only applied to runs that already failed, so model text that mentions "rate
-  limit" cannot trigger it.
+  limit" cannot trigger it. In agent and write modes it reads only the parsed error and stderr, never
+  the agent's own account of its work on stdout.
+- Child env: provider `env` and `browserEnv` merge key by key with the built-ins; browserEnv keys are
+  removed from every request except one for that browser (even if set in the service's own env); the
+  mtcode and openrouter builtins always get `MTCODE_HEADLESS=1`.
 
 ## Commands
 

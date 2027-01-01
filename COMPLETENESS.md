@@ -29,6 +29,8 @@ Status of muse-switchboard as of 2026-12-31.
 - Hardening round 5 (tasks and fleet): time-based task cursors with reset, prompt remote cancel,
   coalesced digest saves with byte caps, worker session-id checks. Unit tested; not yet run against
   a real worker machine.
+- Write-mode failover stops after any started attempt (round 13); env opt-ins and headless are
+  forced per request.
 - An adversarial review (2027-01-01) found 12 issues, and hardening rounds have found more; all are
   fixed with tests, including step time limits in `self-update.sh`.
 - Automatic updates (idle-only, six-hourly, no retry of a rolled-back version): unit/integration

@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- A failed write task no longer fails over to a second agent, locally or across the fleet (the first
+  may have edited files); only an agent that never started fails over. The error says the tree may be
+  partly edited. Read-only agent mode still fails over.
+- In agent and write modes, failures are classified from the error field and stderr only, so an
+  agent describing "rate limit" code no longer counts as a quota failure.
+- The Chrome opt-in reaches a CLI only for a Chrome request, even if it is set in the service's own
+  environment; config `env`/`browserEnv` overrides merge with the built-ins, and the mtcode and
+  openrouter providers always run the kit headless.
+
 ### Fixed
 - Fleet (hardening round 11, found with live hub and worker processes):
   - `list_projects` no longer loops forever between two hubs that list each other; calls from a hub

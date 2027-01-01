@@ -119,7 +119,7 @@ export function buildMcpServer(sb: Switchboard, maxPromptChars: number, ctx: { f
     {
       title: "Delegate a coding task",
       description:
-        "Run a coding agent (Claude Code, Codex, Gemini CLI, opencode, ...) inside a project directory on the switchboard machine. mode 'agent' may read files only; 'write' may edit files, only with providers whose canWrite is true in switchboard_providers (leave provider empty to pick one). Returns the agent's final report and a session_id you can pass back with the same provider to continue.",
+        "Run a coding agent (Claude Code, Codex, Gemini CLI, opencode, ...) inside a project directory on the switchboard machine. mode 'agent' may read files only; 'write' may edit files, only with providers whose canWrite is true in switchboard_providers (leave provider empty to pick one). Returns the agent's final report and a session_id you can pass back with the same provider to continue. A failed write task is not retried on another agent (it may have edited files); check the tree before delegating again.",
       inputSchema: {
         prompt,
         cwd: z.string().min(1).max(4096).optional().describe("Project path, absolute or relative to the first allowed root (see list_projects)"),

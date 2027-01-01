@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCommand, childEnv } from "../../src/providers/command.js";
+import { buildCommand, childEnv, interpretProcess } from "../../src/providers/command.js";
 import { builtinProviders } from "../../src/providers/builtins.js";
 import type { ProviderSpec } from "../../src/providers/types.js";
 
@@ -142,5 +142,19 @@ describe("prompts that cannot be passed as arguments", () => {
   it("keeps a prompt that starts with - from being read as an option", () => {
     const args = buildCommand({ spec: spec("copilot"), mode: "ask", prompt: "- list the files" }).args;
     expect(args[args.indexOf("-p") + 1]).toBe(" - list the files");
+  });
+});
+
+describe("failure classification in agent and write modes", () => {
+  const proc = (stdout: string, stderr = "") => ({ exitCode: 1, stdout, stderr, aborted: undefined, spawnError: undefined }) as never;
+  it("ignores the agent's own prose about its work", () => {
+    const out = "Added a rate limit middleware and a 429 handler; tests failed";
+    expect(interpretProcess(spec("codex"), proc(out), "write").failure).toBe("error");
+    expect(interpretProcess(spec("codex"), proc(out), "agent").failure).toBe("error");
+    expect(interpretProcess(spec("codex"), proc(out), "ask").failure).toBe("quota");
+  });
+  it("still reads quota and sign-in problems from stderr", () => {
+    expect(interpretProcess(spec("codex"), proc("working…", "Error: usage limit reached, try again in 5 minutes"), "write").failure).toBe("quota");
+    expect(interpretProcess(spec("codex"), proc("", "Not logged in. Please run /login"), "write").failure).toBe("auth");
   });
 });

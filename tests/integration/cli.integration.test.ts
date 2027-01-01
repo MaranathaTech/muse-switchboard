@@ -123,3 +123,28 @@ describe("discovery errors", () => {
     expect(err).not.toContain("sk-or-v1-0000");
   });
 });
+
+describe("provider environment hardening", () => {
+  it("never passes a browser opt-in from the service's own environment to a non-browser request", async () => {
+    const p = provider("k2", "chrome-optin", { browser: { chrome: { ask: [] } }, browserEnv: { chrome: { MTCODE_HEADLESS_CHROME: "1" } }, env: { MTCODE_HEADLESS_CHROME: "1" } });
+    const saved = process.env.MTCODE_HEADLESS_CHROME;
+    process.env.MTCODE_HEADLESS_CHROME = "1";
+    try {
+      const run = (browser?: "chrome") => invokeCli(laneFor(p), { mode: "ask", prompt: "q", cwd: os.tmpdir(), browser }, signal());
+      expect((await run()).text).toMatch(/^chrome=unset/);
+      expect((await run("chrome")).text).toMatch(/^chrome=1/);
+    } finally {
+      if (saved === undefined) delete process.env.MTCODE_HEADLESS_CHROME;
+      else process.env.MTCODE_HEADLESS_CHROME = saved;
+    }
+  });
+
+  it("merges a config env into the built-in one instead of replacing it, and always runs the kit headless", async () => {
+    const merged = mergeProviders({ mtcode: { env: { HTTPS_PROXY: "http://proxy.test:3128" } } }).find((x) => x.id === "mtcode")!;
+    expect(merged.env).toMatchObject({ MTCODE_HEADLESS: "1", HTTPS_PROXY: "http://proxy.test:3128" });
+    expect(merged.browserEnv).toEqual({ chrome: { MTCODE_HEADLESS_CHROME: "1" } });
+    const fake = mergeProviders({ ...fakeProviders({ mtcode: { behavior: "chrome-optin" } }), mtcode: { ...fakeProviders({ mtcode: { behavior: "chrome-optin" } }).mtcode, parser: "text", env: { MTCODE_HEADLESS: "0" } } }).find((x) => x.id === "mtcode")!;
+    const r = await invokeCli(laneFor(fake), { mode: "ask", prompt: "q", cwd: os.tmpdir() }, signal());
+    expect(r.text).toContain("headless=1");
+  });
+});

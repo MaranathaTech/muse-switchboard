@@ -15,6 +15,9 @@ import { SettingsStore } from "./settings.js";
 import { TaskStore } from "./tasks/taskStore.js";
 import { Updater } from "./update/update.js";
 
+/** Providers that drive the mtcode kit, which must always run headless. */
+const KIT_PROVIDERS: ReadonlySet<string> = new Set(["mtcode", "openrouter"]);
+
 /** Runs provider CLIs for real. `{stateDir}` in a provider's `env` expands to the switchboard's state directory. */
 export function createCliInvoker(stateDir: string): Invoke {
   return async (lane, req, signal): Promise<AttemptResult> => {
@@ -24,14 +27,19 @@ export function createCliInvoker(stateDir: string): Invoke {
     } catch (err) {
       return { ok: false, failure: "error", error: (err as Error).message };
     }
-    const browserExtra = req.browser ? (lane.provider.browserEnv?.[req.browser] ?? {}) : {};
-    const extra = Object.fromEntries(
-      Object.entries({ ...(lane.provider.env ?? {}), ...browserExtra }).map(([k, v]) => [k, v.replaceAll("{stateDir}", stateDir)]),
-    );
+    const expand = (vars: Record<string, string> = {}) =>
+      Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, v.replaceAll("{stateDir}", stateDir)]));
+    const merged: NodeJS.ProcessEnv = { ...process.env, ...expand(lane.provider.env) };
+    // A browser opt-in reaches the child only for a request that asked for that browser, never from the
+    // service's own environment or a provider's plain env.
+    for (const vars of Object.values(lane.provider.browserEnv ?? {})) for (const key of Object.keys(vars ?? {})) delete merged[key];
+    if (req.browser) Object.assign(merged, expand(lane.provider.browserEnv?.[req.browser]));
+    // The mtcode kit's MCP access is safe only headless; no config can turn that off.
+    if (KIT_PROVIDERS.has(lane.provider.id)) merged.MTCODE_HEADLESS = "1";
     // Secrets are stripped after merging, so provider env can never reintroduce an API key.
-    const env = childEnv({ ...process.env, ...extra });
+    const env = childEnv(merged);
     const proc = await runProcess(cmd, { cwd: req.cwd, env, signal });
-    return interpretProcess(lane.provider, proc);
+    return interpretProcess(lane.provider, proc, req.mode);
   };
 }
 

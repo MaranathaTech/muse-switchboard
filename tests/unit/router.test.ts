@@ -212,7 +212,7 @@ describe("Router.run", () => {
 
     const write = setup([laneFor(a), laneFor(b)], { ...responses });
     const res = await write.router.run(req({ mode: "write" }), signal());
-    expect(res).toMatchObject({ ok: false, error: "boom" });
+    expect(res).toMatchObject({ ok: false, error: expect.stringMatching(/boom.*partly edited/) });
     expect(write.calls).toEqual(["a"]);
     expect(write.ledger.cooldownRemainingMs("a")).toBe(0);
   });
@@ -280,7 +280,8 @@ describe("Router.run", () => {
     const { router, ledger } = setup([laneFor(shared, "blocked"), laneFor(shared, "ok")], {
       "s:blocked": { ok: false, failure: "unsupported", error: "not available in your country" },
     });
-    expect(await router.run(req({ mode: "write" }), signal())).toMatchObject({ ok: true, model: "ok" });
+    // Ask mode: an unsupported model fails over to the next model (write mode stops instead; see below).
+    expect(await router.run(req(), signal())).toMatchObject({ ok: true, model: "ok" });
     expect(ledger.cooldownRemainingMs("s:blocked")).toBeGreaterThan(23 * 3_600_000);
     expect(ledger.cooldownRemainingMs("s")).toBe(0);
   });
@@ -419,5 +420,51 @@ describe("fleet lanes and timing", () => {
   it("reports the last attempt's retry hint in a failed result", async () => {
     const { router } = setup([laneFor(spec("a"))], { a: { ok: false, failure: "quota", error: "429", retryAfterMs: 30_000 } });
     expect(await router.run(req({}), signal())).toMatchObject({ ok: false, retryAfterMs: 30_000 });
+  });
+});
+
+describe("write and agent failover", () => {
+  const a = spec("a", { priority: 1 });
+  const b = spec("b", { priority: 2 });
+
+  for (const mode of ["write"] as const) {
+    it(`stops after a failed ${mode} attempt that may have edited files, but still cools the lane down`, async () => {
+      for (const failure of ["quota", "auth", "unsupported", "timeout", "error"] as const) {
+        const { router, calls, ledger } = setup([laneFor(a), laneFor(b)], { a: { ok: false, failure, error: "usage limit reached" } });
+        const res = await router.run(req({ mode }), signal());
+        expect(res.ok, failure).toBe(false);
+        expect(calls, failure).toEqual(["a"]);
+        expect(res.error, failure).toMatch(/partly edited/);
+        expect(res.error, failure).toMatch(/\ba\b/);
+        if (failure === "quota") expect(ledger.cooldownRemainingMs("a")).toBeGreaterThan(0);
+      }
+    });
+
+    it(`fails over in ${mode} mode only when the first agent never started`, async () => {
+      const { router, calls } = setup([laneFor(a), laneFor(b)], { a: { ok: false, failure: "unavailable", error: "spawn ENOENT" } });
+      expect(await router.run(req({ mode }), signal())).toMatchObject({ ok: true, provider: "b" });
+      expect(calls).toEqual(["a", "b"]);
+    });
+  }
+
+  it("never sends a failed remote write to another lane with the same remote folder", async () => {
+    const r1 = { ...laneFor(spec("claude@mac", { priority: 1 })), peer: "mac" };
+    const r2 = { ...laneFor(spec("codex@mac", { priority: 2 })), peer: "mac" };
+    const { router, calls } = setup([r1, r2], { "claude@mac": { ok: false, failure: "quota", error: "mac: usage limit" } });
+    const res = await router.run(req({ mode: "write", machine: "mac", remoteCwd: "proj" }), signal());
+    expect(res.ok).toBe(false);
+    expect(calls).toEqual(["claude@mac"]);
+  });
+
+  it("keeps failing over on quota in read-only agent mode, which edits nothing", async () => {
+    const { router, calls } = setup([laneFor(a), laneFor(b)], { a: { ok: false, failure: "quota", error: "429" } });
+    expect(await router.run(req({ mode: "agent" }), signal())).toMatchObject({ ok: true, provider: "b" });
+    expect(calls).toEqual(["a", "b"]);
+  });
+
+  it("still fails over on quota in ask mode", async () => {
+    const { router, calls } = setup([laneFor(a), laneFor(b)], { a: { ok: false, failure: "quota", error: "429" } });
+    expect(await router.run(req(), signal())).toMatchObject({ ok: true, provider: "b" });
+    expect(calls).toEqual(["a", "b"]);
   });
 });
