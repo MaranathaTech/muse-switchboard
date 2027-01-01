@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -170,7 +170,7 @@ describe("scripts/self-update.sh", () => {
     expect(args).toMatch(/issue\ncreate\n-R\nMaranathaTech\/muse-switchboard/);
     expect(args).toMatch(/Update 0\.1\.0 -> 0\.2\.0 failed at test/);
     const body = await readFile(path.join(base, "gh-body"), "utf8");
-    expect(body).toContain("failing in ~/app");
+    expect(body).toContain("failing in <switchboard>");
     expect(body).not.toContain(base);
     expect(body).not.toContain("sk-proj");
   });
@@ -187,6 +187,18 @@ describe("scripts/self-update.sh", () => {
     expect(status).toMatchObject({ state: "failed", step: "fetch" });
     expect(status.report).toBeUndefined();
     expect(await git(app, "rev-parse", "HEAD")).toBe(from);
+  });
+
+  it("keeps usernames, emails and API headers out of the report, and files one report per version", async () => {
+    const leak = "echo '/run/media/someone/x /home/else/y /Users/mac/z me@example.com x-api-key: abcdef0123456789abcdef refresh 1//0gAbCdEfGhIjKlMnOpQrStUvWxYz'; exit 1";
+    const first = await update({ SB_TEST_CMD: leak });
+    expect(first.status.report).toBe("https://github.com/o/r/issues/7");
+    const body = await readFile(path.join(base, "gh-body"), "utf8");
+    for (const s of ["someone", "/home/else", "/Users/mac", "me@example.com", "abcdef0123456789abcdef", "1//0gAbCd", app]) expect(body, s).not.toContain(s);
+    await rm(path.join(base, "gh-args"));
+    const second = await update({ SB_TEST_CMD: leak });
+    expect(second.status).toMatchObject({ state: "rolled_back", report: "https://github.com/o/r/issues/7" });
+    await expect(readFile(path.join(base, "gh-args"))).rejects.toThrow();
   });
 
   it("rolls back without a report when reports are off", async () => {

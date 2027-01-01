@@ -84,18 +84,25 @@ healthy_as() { # healthy_as <version>: the running service reports exactly this 
   return 1
 }
 
-sanitize() { # stdin -> stdout: home paths shortened, secrets redacted, size capped
-  node -e '
+sanitize() { # stdin -> stdout: user paths and emails replaced, secrets redacted, size capped
+  SB_APP="$APP" node -e '
     const home = process.env.HOME || "";
     let text = require("fs").readFileSync(0, "utf8");
+    if (process.env.SB_APP) text = text.split(process.env.SB_APP.replace(/\/$/, "")).join("<switchboard>");
     if (home.length > 1) text = text.split(home).join("~");
+    text = text
+      .replace(/(\/(?:home|Users|run\/media|media))\/[^/\s]+/g, "$1/<user>")
+      .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "<email>");
     import(process.argv[1]).then((m) => m.redactSecrets(text), () => text.replace(/\S*(token|secret|password|api_?key)\S*/gi, "[redacted]"))
       .then((t) => process.stdout.write(t.slice(-6000)));
   ' "$REDACT_MODULE"
 }
 
-report() { # report <step>: files a GitHub issue; prints its URL
+report() { # report <step>: files a GitHub issue once per target commit; prints its URL
   [[ "${SWITCHBOARD_BUG_REPORTS:-1}" == 0 ]] && return 0
+  local reports="$STATE/update-reports" filed url
+  filed="$(awk -v t="$TO" '$1 == t { print $2; exit }' "$reports" 2>/dev/null || true)"
+  if [[ -n "$filed" ]]; then echo "$filed"; return 0; fi
   command -v "$GH" >/dev/null 2>&1 || return 0
   local body
   body="$(mktemp "${TMPDIR:-/tmp}/sb-report.XXXXXX")"
@@ -113,8 +120,9 @@ report() { # report <step>: files a GitHub issue; prints its URL
     echo
     echo '```'
   } > "$body"
-  "$GH" issue create -R "$BUG_REPO" --title "Update $FROM_VERSION -> $TO_VERSION failed at $1" --body-file "$body" 2>/dev/null | tail -n 1
+  url="$("$GH" issue create -R "$BUG_REPO" --title "Update $FROM_VERSION -> $TO_VERSION failed at $1" --body-file "$body" 2>/dev/null | tail -n 1)"
   rm -f "$body"
+  if [[ -n "$url" ]]; then echo "$TO $url" >> "$reports"; echo "$url"; fi
 }
 
 rollback() { # rollback <failed step>

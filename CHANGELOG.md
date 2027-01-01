@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
 - A fleet worker's status is validated and its scores clamped; a malformed one drops that worker
   instead of breaking routing. A worker shares quota buckets only for providers the hub has.
 - The README's safety section now says what read-only modes do not prevent.
+- Bug reports replace the checkout path, any user folder (`/home`, `/Users`, `/run/media`) and email
+  addresses with placeholders, and redact `x-api-key` headers and Google refresh tokens. One report
+  is filed per target version; a repeat failure points to the same issue.
 
 ### Fixed
 - Rollback reinstalls dependencies whenever the update's install step ran; before, it kept the new
