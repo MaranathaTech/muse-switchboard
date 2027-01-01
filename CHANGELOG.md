@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2027-01-01
+
 ### Changed
 - mtcode's write mode may push its branch and open a pull request (with the matching kit release).
   Protected branches, force pushes, merges, deletes and repo settings stay refused, and read-only
