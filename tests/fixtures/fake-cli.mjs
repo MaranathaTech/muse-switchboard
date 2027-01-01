@@ -1,0 +1,46 @@
+// Stands in for a provider CLI. argv[2] picks the behavior; the prompt arrives on stdin.
+const [behavior, ...rest] = process.argv.slice(2);
+
+if (rest.includes("models")) {
+  process.stdout.write("fake/alpha-free\nfake/beta-free\nother/paid\n");
+  process.exit(0);
+}
+
+let input = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (d) => (input += d));
+process.stdin.on("end", () => {
+  switch (behavior) {
+    case "ok":
+      process.stdout.write(`\u001b[1manswer from ${process.env.FAKE_NAME ?? "fake"}: ${input.trim()} args=${rest.join(" ")}\u001b[0m\n`);
+      return;
+    case "claude-json":
+      process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: `json: ${input.trim()}`, session_id: "sess-1", total_cost_usd: 0 }));
+      return;
+    case "quota":
+      process.stderr.write("Error: 429 Too Many Requests. Please retry after 30s\n");
+      process.exit(1);
+      return;
+    case "auth":
+      process.stderr.write("Not logged in. Please run /login\n");
+      process.exit(1);
+      return;
+    case "env":
+      process.stdout.write(
+        ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "SWITCHBOARD_TOKEN", "HOME"].map((k) => `${k}=${k in process.env}`).join(" "),
+      );
+      return;
+    case "xdg":
+      process.stdout.write(`${process.env.XDG_CONFIG_HOME} key=${"OPENAI_API_KEY" in process.env}`);
+      return;
+    case "cwd":
+      process.stdout.write(process.cwd());
+      return;
+    case "hang":
+      setTimeout(() => {}, 60_000);
+      return;
+    default:
+      process.stderr.write(`unknown behavior ${behavior}\n`);
+      process.exit(3);
+  }
+});

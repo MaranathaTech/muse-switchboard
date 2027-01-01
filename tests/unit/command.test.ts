@@ -1,0 +1,101 @@
+import { describe, expect, it } from "vitest";
+import { buildCommand, childEnv } from "../../src/providers/command.js";
+import { builtinProviders } from "../../src/providers/builtins.js";
+import type { ProviderSpec } from "../../src/providers/types.js";
+
+function spec(id: string): ProviderSpec {
+  const found = builtinProviders().find((p) => p.id === id);
+  if (!found) throw new Error(id);
+  return found;
+}
+
+describe("buildCommand", () => {
+  it("sends the prompt over stdin and appends model and resume args", () => {
+    const cmd = buildCommand({ spec: spec("claude"), mode: "write", prompt: "fix it", model: "opus", sessionId: "abc" });
+    expect(cmd.bin).toBe("claude");
+    expect(cmd.stdin).toBe("fix it");
+    expect(cmd.args).toEqual([
+      "-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--strict-mcp-config",
+      "--model", "opus", "--resume", "abc",
+    ]);
+  });
+
+  it("puts the prompt in argv for arg-style providers without splitting it", () => {
+    const cmd = buildCommand({ spec: spec("copilot"), mode: "ask", prompt: "--evil {model} flag" });
+    expect(cmd.stdin).toBeUndefined();
+    expect(cmd.args).toEqual(["-p", "--evil {model} flag", "-s", "--no-color"]);
+  });
+
+  it("omits model args when no model is chosen and prepends baseArgs", () => {
+    const s = { ...spec("gemini"), baseArgs: ["/fake.mjs", "ok"] };
+    expect(buildCommand({ spec: s, mode: "ask", prompt: "q" }).args).toEqual([
+      "/fake.mjs", "ok", "--output-format", "json", "--approval-mode", "plan",
+    ]);
+  });
+
+  it("puts ollama's model right after run", () => {
+    const cmd = buildCommand({ spec: spec("ollama"), mode: "ask", prompt: "q", model: "qwen3:8b" });
+    expect(cmd.args).toEqual(["run", "--hidethinking", "qwen3:8b"]);
+  });
+
+  it("refuses an unsupported mode", () => {
+    expect(() => buildCommand({ spec: spec("ollama"), mode: "write", prompt: "q" })).toThrow(/does not support write/);
+  });
+
+  it("refuses resume for providers without resume support", () => {
+    expect(() => buildCommand({ spec: spec("gemini"), mode: "ask", prompt: "q", sessionId: "x" })).toThrow(/resume/);
+  });
+});
+
+describe("childEnv", () => {
+  it("removes API keys and switchboard secrets but keeps everything else", () => {
+    const env = childEnv({
+      PATH: "/bin",
+      HOME: "/home/me",
+      ANTHROPIC_API_KEY: "sk-ant",
+      OPENAI_API_KEY: "sk",
+      GEMINI_API_KEY: "g",
+      GOOGLE_API_KEY: "g",
+      OPENROUTER_API_KEY: "o",
+      ANTHROPIC_AUTH_TOKEN: "t",
+      SWITCHBOARD_TOKEN: "secret",
+      CLAUDE_CODE_OAUTH_TOKEN: "subscription-token",
+    });
+    expect(env).toEqual({
+      PATH: "/bin",
+      HOME: "/home/me",
+      CLAUDE_CODE_OAUTH_TOKEN: "subscription-token",
+      NO_COLOR: "1",
+    });
+  });
+});
+
+describe("mtcode provider", () => {
+  it("always runs the kit headless: chat for questions, plan for read-only work, auto-build for coding", () => {
+    const s = spec("mtcode");
+    expect(s.env).toEqual({ MTCODE_HEADLESS: "1" });
+    expect(buildCommand({ spec: s, mode: "ask", prompt: "q" }).args).toEqual(["run", "--archived", "--format", "json", "--agent", "chat"]);
+    expect(buildCommand({ spec: s, mode: "agent", prompt: "q" }).args).toEqual(["run", "--archived", "--format", "json", "--agent", "plan"]);
+    expect(buildCommand({ spec: s, mode: "write", prompt: "q", model: "zai/glm-5.3-flash", sessionId: "ses_1" }).args).toEqual([
+      "run", "--archived", "--format", "json", "--agent", "auto-build", "-m", "zai/glm-5.3-flash", "-s", "ses_1",
+    ]);
+    expect(buildCommand({ spec: s, mode: "ask", prompt: "q" }).stdin).toBe("q");
+  });
+});
+
+describe("openrouter free provider", () => {
+  it("runs OpenRouter's free models through the mtcode kit, headless", () => {
+    const s = spec("openrouter");
+    expect(s).toMatchObject({ bin: "mtcode", tier: "free", quotaScope: "provider", env: { MTCODE_HEADLESS: "1" } });
+    expect(buildCommand({ spec: s, mode: "ask", prompt: "q", model: "z-ai/glm-5.3:free" }).args).toEqual([
+      "run", "--archived", "--format", "json", "--agent", "chat", "-m", "openrouter/z-ai/glm-5.3:free",
+    ]);
+    expect(buildCommand({ spec: s, mode: "write", prompt: "q" }).args).toContain("auto-build");
+  });
+
+  it("discovers only the free models, skipping the ~ aliases and paid ones", () => {
+    const pattern = new RegExp(spec("openrouter").discover!.pattern);
+    const lines = ["~z-ai/glm-latest:free", "z-ai/glm-5.3:free", "nvidia/nemotron-3-ultra-550b-a55b:free", "moonshotai/kimi-k3.1-pro", "~anthropic/claude-opus-latest", "  ok    OpenRouter: key works"];
+    expect(lines.map((l) => pattern.exec(l)?.[1]).filter(Boolean)).toEqual(["z-ai/glm-5.3:free", "nvidia/nemotron-3-ultra-550b-a55b:free"]);
+  });
+});

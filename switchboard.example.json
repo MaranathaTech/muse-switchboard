@@ -1,0 +1,75 @@
+{
+  "strategy": "best_fit",
+  "taskPriority": {
+    "code": [
+      "claude",
+      "mtcode",
+      "codex"
+    ]
+  },
+  "tierOrder": [
+    "free",
+    "subscription",
+    "local"
+  ],
+  "maxAttempts": 4,
+  "providers": {
+    "claude": {
+      "priority": 10,
+      "defaultModel": "sonnet",
+      "quality": {
+        "code": 10,
+        "reasoning": 10,
+        "writing": 10,
+        "default": 9
+      }
+    },
+    "copilot": {
+      "enabled": false
+    },
+    "gemini": {
+      "limits": {
+        "perMinute": 30,
+        "perDay": 800
+      }
+    },
+    "opencode": {
+      "discover": {
+        "args": [
+          "models"
+        ],
+        "pattern": "^(opencode/(?!crux-alpha)\\S+-free)\\s*$"
+      }
+    },
+    "kimi": {
+      "label": "Kimi CLI (Moonshot account sign-in)",
+      "bin": "kimi",
+      "tier": "free",
+      "priority": 35,
+      "promptVia": "arg",
+      "modes": {
+        "ask": [
+          "--print",
+          "-c",
+          "{prompt}"
+        ]
+      },
+      "login": "kimi (then /login)",
+      "install": "see the vendor's install docs",
+      "quality": {
+        "long-context": 9,
+        "default": 7
+      }
+    },
+    "openrouter": {
+      "modelQuality": {
+        "z-ai/*": {
+          "code": 9
+        },
+        "liquid/*": {
+          "default": 1
+        }
+      }
+    }
+  }
+}

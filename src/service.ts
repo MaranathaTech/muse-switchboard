@@ -1,0 +1,225 @@
+import type { AppConfig } from "./config.js";
+import type { Ledger } from "./ledger/ledger.js";
+import { MEMORY_SOURCES, type MemoryIndex, type MemorySource } from "./memories/memories.js";
+import type { Catalog } from "./providers/catalog.js";
+import type { Mode } from "./providers/types.js";
+import { laneQuality } from "./router/quality.js";
+import type { RouteRequest, Router, Strategy } from "./router/router.js";
+import type { SettingsStore } from "./settings.js";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { listProjects, resolveWorkdir } from "./shared/paths.js";
+import { APP_DIR, VERSION } from "./shared/version.js";
+import type { TaskStore, TaskView } from "./tasks/taskStore.js";
+import type { Updater } from "./update/update.js";
+
+export class RequestError extends Error {}
+
+export interface AskInput {
+  prompt: string;
+  provider?: string;
+  model?: string;
+  task?: string[];
+  strategy?: Strategy;
+  exclude?: string[];
+}
+
+export interface DelegateInput extends AskInput {
+  cwd?: string;
+  mode: Exclude<Mode, "ask">;
+  sessionId?: string;
+}
+
+export interface FanoutInput {
+  prompt: string;
+  count: number;
+  providers?: string[];
+  task?: string[];
+  strategy?: Strategy;
+}
+
+type SwitchboardConfig = Pick<AppConfig, "roots" | "writeProviders" | "memorySources" | "askTimeoutMs" | "taskTimeoutMs"> & {
+  /** Empty directory that ask/fanout run in, so tool-capable CLIs see no project files. */
+  scratchDir: string;
+};
+
+export class Switchboard {
+  constructor(
+    private readonly config: SwitchboardConfig,
+    private readonly catalog: Catalog,
+    private readonly ledger: Ledger,
+    private readonly router: Router,
+    private readonly settings: SettingsStore,
+    readonly tasks: TaskStore,
+    private readonly memoryIndex: MemoryIndex,
+    private readonly updater: Updater,
+  ) {}
+
+  routing() {
+    const { strategy, taskPriority, updatedAt } = this.settings.get();
+    return {
+      strategy,
+      taskPriority,
+      updatedAt,
+      meaning:
+        strategy === "best_fit"
+          ? "Best model for the task first (cheaper tier wins ties); on quota exhaustion, fail over to the next best fit."
+          : "Free tiers first, then subscriptions, then local; best fit for the task within each tier.",
+    };
+  }
+
+  async setRouting(change: { strategy?: Strategy; taskPriority?: { task: string; providers: string[] } }) {
+    if (!change.strategy && !change.taskPriority) throw new RequestError("Pass strategy, task_priority, or both");
+    if (change.taskPriority) {
+      const unknown = change.taskPriority.providers.filter((id) => !this.catalog.spec(id));
+      if (unknown.length) throw new RequestError(`unknown provider: ${unknown.join(", ")} (see switchboard_providers)`);
+    }
+    if (change.strategy) await this.settings.setStrategy(change.strategy);
+    if (change.taskPriority) await this.settings.setTaskPriority(change.taskPriority.task, change.taskPriority.providers);
+    return this.routing();
+  }
+
+  providers() {
+    const lanes = this.catalog.lanes();
+    const ready = new Set(this.router.plan({ mode: "ask", prompt: "", cwd: "" }).lanes.map((l) => l.key));
+    const readyAny = (provider: string) =>
+      (["ask", "agent", "write"] as Mode[]).some((mode) =>
+        this.router.plan({ mode, prompt: "", cwd: "", provider }).lanes.length > 0,
+      );
+    return {
+      routing: this.routing(),
+      providers: this.catalog.statuses().map((status) => {
+        const spec = this.catalog.spec(status.id)!;
+        return {
+          ...status,
+          readyNow: status.installed && readyAny(status.id),
+          canWrite: !!spec.modes.write && (this.config.writeProviders === "all" || this.config.writeProviders.includes(status.id)),
+          quality: spec.quality,
+          limits: spec.limits,
+          provider: this.ledger.snapshot(status.id),
+          lanes: lanes
+            .filter((l) => l.provider.id === status.id && l.key !== status.id)
+            .map((l) => ({ lane: l.key, readyForAsk: ready.has(l.key), quality: laneQuality(l.provider, l.model), ...this.ledger.snapshot(l.key) })),
+        };
+      }),
+    };
+  }
+
+  private memorySources(): MemorySource[] {
+    const on = MEMORY_SOURCES.filter((s) => this.memoryIndex.enabled(s));
+    if (!on.length) throw new RequestError("Memory sharing is off on this switchboard (set SWITCHBOARD_MEMORIES=all, or to a list of sources, to turn it on)");
+    return on;
+  }
+
+  async memories(q: { source?: MemorySource; query?: string; limit?: number; offset?: number }) {
+    const sources = this.memorySources();
+    if (q.source && !sources.includes(q.source)) throw new RequestError(`Memory source ${q.source} is not shared; shared: ${sources.join(", ")}`);
+    return { sources, ...(await this.memoryIndex.list(q)) };
+  }
+
+  async memory(id: string) {
+    this.memorySources();
+    try {
+      return await this.memoryIndex.read(id);
+    } catch (err) {
+      throw new RequestError((err as Error).message);
+    }
+  }
+
+  /** The orchestration brief, read fresh so a pulled update reaches Muse without a restart. */
+  async instructions() {
+    const doc = await readFile(path.join(APP_DIR, "docs", "muse-instructions.md"), "utf8");
+    const body = doc.includes("\n---\n") ? doc.slice(doc.indexOf("\n---\n") + 5) : doc;
+    return { version: VERSION, instructions: body.trim() };
+  }
+
+  checkUpdate() {
+    return this.updater.check();
+  }
+
+  async update() {
+    try {
+      return {
+        ...(await this.updater.start()),
+        hint: "The switchboard restarts during the update. Call check_update in a minute or two for the result.",
+      };
+    } catch (err) {
+      throw new RequestError((err as Error).message);
+    }
+  }
+
+  async projects() {
+    return { roots: this.config.roots, projects: await listProjects(this.config.roots) };
+  }
+
+  ask(input: AskInput): TaskView {
+    const req: RouteRequest = { ...input, mode: "ask", cwd: this.config.scratchDir };
+    return this.tasks.create({
+      kind: "ask",
+      summary: input.prompt,
+      timeoutMs: this.config.askTimeoutMs,
+      run: (signal) => this.router.run(req, signal),
+    });
+  }
+
+  async delegate(input: DelegateInput): Promise<TaskView> {
+    const writers = this.config.writeProviders;
+    if (input.mode === "write" && writers !== "all") {
+      if (!writers.length) throw new RequestError("write mode is disabled on this switchboard (set SWITCHBOARD_ALLOW_WRITE=1, or to a list of providers, to enable it)");
+      if (input.provider && !writers.includes(input.provider)) {
+        throw new RequestError(`${input.provider} may not write on this switchboard; write mode is allowed for: ${writers.join(", ")}`);
+      }
+    }
+    if (input.sessionId && !input.provider) throw new RequestError("session_id requires provider (sessions belong to one CLI)");
+    let cwd: string;
+    try {
+      cwd = await resolveWorkdir(input.cwd, this.config.roots);
+    } catch (err) {
+      throw new RequestError((err as Error).message);
+    }
+    // Agents inside a project are doing code work unless told otherwise.
+    const req: RouteRequest = {
+      ...input,
+      task: input.task?.length ? input.task : ["code"],
+      cwd,
+      onlyProviders: input.mode === "write" && writers !== "all" ? writers : undefined,
+    };
+    return this.tasks.create({
+      kind: `delegate:${input.mode}`,
+      summary: `[${cwd}] ${input.prompt}`,
+      timeoutMs: this.config.taskTimeoutMs,
+      run: (signal) => this.router.run(req, signal),
+    });
+  }
+
+  fanout(input: FanoutInput): TaskView {
+    const base: RouteRequest = { mode: "ask", prompt: input.prompt, cwd: this.config.scratchDir, task: input.task, strategy: input.strategy };
+    let providers = input.providers?.length ? [...new Set(input.providers)] : [];
+    if (!providers.length) {
+      for (const lane of this.router.plan(base).lanes) {
+        if (!providers.includes(lane.provider.id)) providers.push(lane.provider.id);
+      }
+    }
+    providers = providers.slice(0, input.count);
+    if (providers.length === 0) throw new RequestError("No provider is available to answer right now");
+
+    return this.tasks.create({
+      kind: "fanout",
+      summary: `[${providers.join(", ")}] ${input.prompt}`,
+      timeoutMs: this.config.askTimeoutMs,
+      run: async (signal) => {
+        const results = await Promise.all(providers.map((provider) => this.router.run({ ...base, provider }, signal)));
+        const answers = results.map((r, i) => ({
+          provider: providers[i],
+          model: r.model,
+          ok: r.ok,
+          text: r.text,
+          error: r.error,
+          durationMs: r.durationMs,
+        }));
+        const ok = answers.some((a) => a.ok);
+        return { ok, answers, error: ok ? undefined : "Every provider in the fan-out failed" };
+      },
+    });
+  }
+}

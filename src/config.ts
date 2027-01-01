@@ -1,0 +1,188 @@
+import { readFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { z } from "zod";
+import { MEMORY_SOURCES } from "./memories/memories.js";
+import { builtinProviders } from "./providers/builtins.js";
+import type { ProviderSpec, Tier } from "./providers/types.js";
+import { STRATEGIES, type Strategy } from "./router/router.js";
+import { assertStrongToken } from "./shared/auth.js";
+import { intEnv, listEnv } from "./shared/env.js";
+import { resolveRoots } from "./shared/paths.js";
+import { APP_DIR } from "./shared/version.js";
+
+const tier = z.enum(["free", "subscription", "local"]);
+const argList = z.array(z.string().max(4096)).max(64);
+
+const providerSchema = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/, "provider id must be lowercase letters, digits, - or _"),
+  label: z.string().max(200),
+  bin: z.string().min(1).max(4096),
+  baseArgs: argList.default([]),
+  tier,
+  priority: z.number().int().min(0).max(1000).default(50),
+  enabled: z.boolean().default(true),
+  promptVia: z.enum(["stdin", "arg"]).default("stdin"),
+  parser: z.enum(["claude-json", "gemini-json", "opencode-jsonl", "text"]).default("text"),
+  modes: z
+    .object({ ask: argList.optional(), agent: argList.optional(), write: argList.optional() })
+    .refine((m) => m.ask || m.agent || m.write, "a provider needs at least one mode"),
+  modelArgs: argList.optional(),
+  resumeArgs: argList.optional(),
+  defaultModel: z.string().max(200).optional(),
+  models: z.array(z.string().max(200)).max(200).optional(),
+  discover: z.object({ args: argList, pattern: z.string().max(500) }).optional(),
+  limits: z
+    .object({
+      perMinute: z.number().int().positive().optional(),
+      perHour: z.number().int().positive().optional(),
+      perDay: z.number().int().positive().optional(),
+      perMonth: z.number().int().positive().optional(),
+    })
+    .optional(),
+  quotaScope: z.enum(["provider", "lane"]).default("provider"),
+  cooldownSeconds: z.number().int().min(0).max(7 * 24 * 3600).default(900),
+  quality: z.record(z.string().regex(/^[a-z0-9-]{1,40}$/), z.number().min(0).max(10)).default({}),
+  modelQuality: z.record(z.string().min(1).max(200), z.record(z.string().regex(/^[a-z0-9-]{1,40}$/), z.number().min(0).max(10))).optional(),
+  env: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/), z.string().max(4096)).optional(),
+  loginArgs: argList.optional(),
+  login: z.string().max(500).default(""),
+  install: z.string().max(500).default(""),
+});
+
+const fileSchema = z.object({
+  /** Default routing strategy until changed at runtime with the set_routing tool. */
+  strategy: z.enum(STRATEGIES).optional(),
+  /** Default per-task provider order (task tag -> provider ids) until changed with set_routing. */
+  taskPriority: z.record(z.string(), z.array(z.string())).optional(),
+  tierOrder: z.array(tier).min(1).optional(),
+  maxAttempts: z.number().int().min(1).max(20).optional(),
+  /** Keyed by provider id. Built-in ids are shallow-merged over the built-in spec; other ids define new providers. */
+  providers: z.record(z.string(), z.record(z.string(), z.unknown())).default({}),
+});
+
+export function mergeProviders(overrides: Record<string, Record<string, unknown>>): ProviderSpec[] {
+  const builtins = builtinProviders();
+  const ids = [...new Set([...builtins.map((b) => b.id), ...Object.keys(overrides)])];
+  return ids.map((id) => {
+    const base = builtins.find((b) => b.id === id) ?? { label: id };
+    const merged = { ...base, ...overrides[id], id };
+    const parsed = providerSchema.safeParse(merged);
+    if (!parsed.success) throw new Error(`Invalid provider "${id}": ${z.prettifyError(parsed.error)}`);
+    return parsed.data as ProviderSpec;
+  });
+}
+
+export interface AppConfig {
+  token: string;
+  host: string;
+  port: number;
+  roots: string[];
+  /** Providers that may run `write` mode: "all", or the listed ids (empty: write mode is off). */
+  writeProviders: "all" | string[];
+  /** Memory sources shared with Muse: "all", the listed ones, or none (the default). */
+  memorySources: "all" | string[];
+  /** Where the other AI tools keep their memories. */
+  home: string;
+  /** The checkout self-update works on. */
+  appDir: string;
+  /** SWITCHBOARD_SELF_UPDATE: on unless "0". */
+  selfUpdate: boolean;
+  maxConcurrent: number;
+  askTimeoutMs: number;
+  attemptTimeoutMs: number;
+  taskTimeoutMs: number;
+  maxPromptChars: number;
+  stateDir: string;
+  providers: ProviderSpec[];
+  tierOrder: Tier[];
+  maxAttempts: number;
+  strategy: Strategy;
+  taskPriority: Record<string, string[]>;
+}
+
+export function defaultConfigPath(env: NodeJS.ProcessEnv = process.env): string {
+  const base = env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
+  return path.join(base, "muse-switchboard", "config.json");
+}
+
+export function defaultStateDir(env: NodeJS.ProcessEnv = process.env): string {
+  const base = env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state");
+  return path.join(base, "muse-switchboard");
+}
+
+async function readConfigFile(file: string, explicit: boolean): Promise<z.infer<typeof fileSchema>> {
+  let raw: string;
+  try {
+    raw = await readFile(file, "utf8");
+  } catch (err) {
+    if (!explicit && (err as NodeJS.ErrnoException).code === "ENOENT") return fileSchema.parse({});
+    throw new Error(`Cannot read config file ${file}: ${(err as Error).message}`);
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    throw new Error(`Config file ${file} is not valid JSON`);
+  }
+  const parsed = fileSchema.safeParse(json);
+  if (!parsed.success) throw new Error(`Invalid config file ${file}: ${z.prettifyError(parsed.error)}`);
+  return parsed.data;
+}
+
+/** Load providers and routing settings only; needs no secrets (used by `doctor`). */
+export async function loadProviderConfig(env: NodeJS.ProcessEnv = process.env) {
+  const file = await readConfigFile(env.SWITCHBOARD_CONFIG || defaultConfigPath(env), !!env.SWITCHBOARD_CONFIG);
+  return {
+    strategy: file.strategy ?? ("best_fit" as Strategy),
+    taskPriority: file.taskPriority ?? {},
+    providers: mergeProviders(file.providers),
+    tierOrder: file.tierOrder ?? (["free", "subscription", "local"] as Tier[]),
+    maxAttempts: file.maxAttempts ?? 4,
+  };
+}
+
+/** SWITCHBOARD_ALLOW_WRITE: "1" for every provider, a comma list of provider ids, or unset/"0" for none. */
+function parseWriteProviders(value: string | undefined, providers: ProviderSpec[]): "all" | string[] {
+  const v = (value ?? "").trim();
+  if (v === "1") return "all";
+  if (v === "" || v === "0") return [];
+  const ids = v.split(",").map((s) => s.trim()).filter(Boolean);
+  const unknown = ids.filter((id) => !providers.some((p) => p.id === id));
+  if (unknown.length) throw new Error(`SWITCHBOARD_ALLOW_WRITE names unknown providers: ${unknown.join(", ")}`);
+  return ids;
+}
+
+/** SWITCHBOARD_MEMORIES: "all" (or "1"), a comma list of sources, or unset/"0" for none. */
+function parseMemorySources(value: string | undefined): "all" | string[] {
+  const v = (value ?? "").trim();
+  if (v === "all" || v === "1") return "all";
+  if (v === "" || v === "0") return [];
+  const ids = v.split(",").map((s) => s.trim()).filter(Boolean);
+  const unknown = ids.filter((id) => !(MEMORY_SOURCES as readonly string[]).includes(id));
+  if (unknown.length) throw new Error(`SWITCHBOARD_MEMORIES names unknown sources: ${unknown.join(", ")} (known: ${MEMORY_SOURCES.join(", ")})`);
+  return ids;
+}
+
+export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<AppConfig> {
+  const routing = await loadProviderConfig(env);
+  const roots = listEnv(env, "ALLOWED_ROOTS");
+  return {
+    ...routing,
+    token: assertStrongToken("SWITCHBOARD_TOKEN", env.SWITCHBOARD_TOKEN),
+    host: env.SWITCHBOARD_HOST || "127.0.0.1",
+    port: intEnv(env, "SWITCHBOARD_PORT", 8790, 1),
+    roots: await resolveRoots(roots.length ? roots : [os.homedir()]),
+    writeProviders: parseWriteProviders(env.SWITCHBOARD_ALLOW_WRITE, routing.providers),
+    memorySources: parseMemorySources(env.SWITCHBOARD_MEMORIES),
+    home: env.HOME || os.homedir(),
+    appDir: APP_DIR,
+    selfUpdate: env.SWITCHBOARD_SELF_UPDATE !== "0",
+    maxConcurrent: intEnv(env, "MAX_CONCURRENT_TASKS", 4, 1),
+    askTimeoutMs: intEnv(env, "ASK_TIMEOUT_SECONDS", 300, 1) * 1000,
+    attemptTimeoutMs: intEnv(env, "ATTEMPT_TIMEOUT_SECONDS", 90, 1) * 1000,
+    taskTimeoutMs: intEnv(env, "TASK_TIMEOUT_SECONDS", 1800, 1) * 1000,
+    maxPromptChars: intEnv(env, "MAX_PROMPT_CHARS", 100_000, 1),
+    stateDir: env.SWITCHBOARD_STATE_DIR || defaultStateDir(env),
+  };
+}

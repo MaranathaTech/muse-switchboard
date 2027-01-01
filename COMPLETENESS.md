@@ -1,0 +1,70 @@
+# Completeness
+
+Status of muse-switchboard as of 2026-12-31.
+
+## Built
+
+- MCP server over Streamable HTTP with bearer-token auth, published on the tailnet with Tailscale Serve (Funnel optional).
+- Tools: `switchboard_providers`, `ask`, `delegate` (agent/write, session resume), `fanout`,
+  `get_task`, `cancel_task`, `list_tasks`, `list_projects`.
+- Router:
+  - `best_fit` (default) and `free_first` strategies, switchable at runtime via `set_routing`
+    and per call
+  - per-task fit scores, health demotion, LRU rotation, limits and cooldowns
+  - failover by failure kind, per-attempt timeout in ask mode
+- Persistent quota ledger.
+- Config file overrides and custom providers.
+- `openrouter` provider: 12 free models discovered here; a probe answered through the kit.
+- Per-model fit scores from model size and `modelQuality` globs.
+- Served instructions (`get_instructions`) and self-update (`check_update`, `update_switchboard`)
+  with backup, rollback and GitHub issue reports. Tested against throwaway git repos, and a
+  real update (npm ci, build, full tests) ran in a sandbox clone. The systemd-run launch works on
+  Linux; a live self-restart of the service and the macOS launch are untested.
+- Memory sharing (`list_memories`, `read_memory`): opt-in, redacted, no symlinks. Verified live on 403
+  real memories. Codex's SQLite memory store is not read (internal format; only `~/.codex/AGENTS.md`).
+- `mtcode` provider (the user's kit, headless): probed and answered through the live service.
+- Model discovery (opencode, ollama).
+- `doctor`, `probe`; service install and uninstall for Linux (systemd) and macOS (launchd),
+  publish (tailnet or Funnel) and CLI-install scripts.
+- CI matrix on Ubuntu and macOS.
+- Unit and integration tests (real processes and the real MCP client).
+
+## Verified against real CLIs
+
+- Claude Code, opencode free models and Ollama: `probe` and a live server smoke test, including a
+  real failover from a hanging free model.
+
+## Partial or unverified
+
+- **macOS has not been run on real hardware yet.** Verified so far:
+  - the launchd plist parses with `plistlib`
+  - the scripts run under bash 3.2.57 in Docker
+  - `node --env-file` startup
+  - CI on `macos-latest` still needs to run, which requires a push
+  - Still untested: launchd loading, keychain access for Claude Code, and Funnel on the Mac app.
+- **Built-in fit scores** are a judgment call, not benchmarks. Tune `quality` in the config file as
+  you see which models do well.
+
+- **Provider status on the development machine (2026-12-31):**
+  - Claude, Copilot, opencode (free) and Ollama pass `probe`.
+  - Codex, Gemini and Qwen are installed and their flags checked against `--help`; they are
+    waiting on sign-in.
+  - Antigravity (`agy`) and Grok Build are configured from official docs but not installed or run
+    yet.
+- **Default limits** (Gemini 60/min and 1000/day, Qwen 2000/day, Copilot 50/month) are published
+  free-tier figures and may change. The ledger can only enforce what it is told; real quota errors
+  are still caught by failover.
+- **Plan facts** come from vendor docs and third-party write-ups checked on 2026-12-31, and they
+  change often. Recheck quarterly.
+- **`scripts/setup.sh`:**
+  - Verified: syntax on bash 3.2 and 5, plus its helpers.
+  - Not yet: an interactive end-to-end run on a fresh machine.
+
+## Not started
+
+- OAuth 2.1 (dynamic client registration) for the Muse connector, if Muse refuses bearer-token
+  connectors on some accounts.
+- Peer switchboards: forwarding to another tailnet machine's switchboard to use CLIs only
+  installed there, such as a Mac.
+- Usage dashboard and history beyond the ledger snapshot in `switchboard_providers`.
+- Tasks survive restarts (currently in memory only).

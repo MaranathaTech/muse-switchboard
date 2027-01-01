@@ -1,0 +1,64 @@
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+import type { AppConfig } from "./config.js";
+import { Ledger } from "./ledger/ledger.js";
+import { MemoryIndex } from "./memories/memories.js";
+import { Catalog } from "./providers/catalog.js";
+import { buildCommand, childEnv, interpretProcess, runProcess, type AttemptResult } from "./providers/command.js";
+import { Router, type Invoke } from "./router/router.js";
+import { Switchboard } from "./service.js";
+import { SettingsStore } from "./settings.js";
+import { TaskStore } from "./tasks/taskStore.js";
+import { Updater } from "./update/update.js";
+
+/** Runs provider CLIs for real. `{stateDir}` in a provider's `env` expands to the switchboard's state directory. */
+export function createCliInvoker(stateDir: string): Invoke {
+  return async (lane, req, signal): Promise<AttemptResult> => {
+    let cmd;
+    try {
+      cmd = buildCommand({ spec: lane.provider, mode: req.mode, prompt: req.prompt, model: lane.model, sessionId: req.sessionId });
+    } catch (err) {
+      return { ok: false, failure: "error", error: (err as Error).message };
+    }
+    const extra = Object.fromEntries(
+      Object.entries(lane.provider.env ?? {}).map(([k, v]) => [k, v.replaceAll("{stateDir}", stateDir)]),
+    );
+    // Secrets are stripped after merging, so provider env can never reintroduce an API key.
+    const env = childEnv({ ...process.env, ...extra });
+    const proc = await runProcess(cmd, { cwd: req.cwd, env, signal });
+    return interpretProcess(lane.provider, proc);
+  };
+}
+
+export interface App {
+  switchboard: Switchboard;
+  catalog: Catalog;
+  ledger: Ledger;
+  router: Router;
+}
+
+export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvoker(config.stateDir)): Promise<App> {
+  const ledger = new Ledger({ file: path.join(config.stateDir, "ledger.json") });
+  await ledger.load();
+  const settings = new SettingsStore(path.join(config.stateDir, "settings.json"), { strategy: config.strategy, taskPriority: config.taskPriority });
+  await settings.load();
+  const catalog = new Catalog(config.providers);
+  await catalog.refresh();
+  const router = new Router({
+    lanes: () => catalog.lanes(),
+    ledger,
+    invoke,
+    tierOrder: config.tierOrder,
+    maxAttempts: config.maxAttempts,
+    strategy: () => settings.get().strategy,
+    taskPriority: () => settings.get().taskPriority,
+    attemptTimeoutMs: { ask: config.attemptTimeoutMs },
+  });
+  const tasks = new TaskStore({ maxConcurrent: config.maxConcurrent, maxHistory: 200 });
+  const scratchDir = path.join(config.stateDir, "ask-scratch");
+  await mkdir(scratchDir, { recursive: true, mode: 0o700 });
+  const updater = new Updater({ appDir: config.appDir, stateDir: config.stateDir, enabled: config.selfUpdate });
+  const memories = new MemoryIndex({ home: config.home, roots: config.roots, sources: config.memorySources });
+  const switchboard = new Switchboard({ ...config, scratchDir }, catalog, ledger, router, settings, tasks, memories, updater);
+  return { switchboard, catalog, ledger, router };
+}

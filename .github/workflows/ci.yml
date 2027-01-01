@@ -1,0 +1,36 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      # /bin/bash is 3.2 on macOS; the install scripts must parse under it.
+      - name: Shell scripts parse under the system bash
+        run: for f in scripts/*.sh; do /bin/bash -n "$f"; done
+      - name: Rendered launchd plist passes plutil
+        if: runner.os == 'macOS'
+        run: |
+          node scripts/render-template.mjs deploy/launchd/com.maranathatech.muse-switchboard.plist "$RUNNER_TEMP/a.plist" --xml \
+            LABEL=com.maranathatech.muse-switchboard "PROGRAM_ARGS=$(printf '/usr/bin/caffeinate\n-s\n%s\n--env-file=%s\n%s\nserve' "$(command -v node)" "$HOME/.config/muse-switchboard/env" "$PWD/dist/cli.js")" \
+            "PATH=$PATH" "APP_DIR=$PWD" "LOG_FILE=$HOME/Library/Logs/muse-switchboard.log"
+          plutil -lint "$RUNNER_TEMP/a.plist"
+      - name: doctor runs
+        run: node dist/cli.js doctor

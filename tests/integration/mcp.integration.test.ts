@@ -1,0 +1,323 @@
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { buildApp, type App } from "../../src/app.js";
+import { mergeProviders, type AppConfig } from "../../src/config.js";
+import { createHttpServer } from "../../src/mcp/httpServer.js";
+import { fakeProviders, TOKEN } from "./helpers.js";
+
+let server: Server;
+let app: App;
+let baseUrl: string;
+let root: string;
+
+async function start(writeProviders: AppConfig["writeProviders"], memorySources: AppConfig["memorySources"] = []) {
+  // macOS tmpdir is a symlink (/var -> /private/var); roots are always realpaths, as loadConfig makes them.
+  root = await realpath(await mkdtemp(path.join(os.tmpdir(), "sb-root-")));
+  await mkdir(path.join(root, "proj"));
+  await writeFile(path.join(root, "package.json"), JSON.stringify({ version: "0.1.0" }));
+  await writeFile(path.join(root, "proj", "CLAUDE.md"), "# Proj\nUse pnpm. token: sk-proj-AbCdEfGhIjKlMnOpQrStUvWx1234\n");
+  const config: AppConfig = {
+    token: TOKEN,
+    host: "127.0.0.1",
+    port: 0,
+    roots: [root],
+    writeProviders,
+    memorySources,
+    home: path.join(root, ".home"),
+    appDir: root,
+    selfUpdate: true,
+    maxConcurrent: 4,
+    askTimeoutMs: 20_000,
+    attemptTimeoutMs: 5_000,
+    taskTimeoutMs: 20_000,
+    maxPromptChars: 1000,
+    stateDir: path.join(root, ".state"),
+    tierOrder: ["free", "subscription", "local"],
+    maxAttempts: 4,
+    strategy: "best_fit",
+    taskPriority: {},
+    providers: mergeProviders(
+      fakeProviders({
+        limited: { behavior: "quota", priority: 1 },
+        primary: { behavior: "ok", priority: 2 },
+        expert: { behavior: "ok", priority: 5, tier: "subscription", quality: { reasoning: 10 } },
+        backup: { behavior: "ok", priority: 3, tier: "subscription" },
+        where: { behavior: "cwd", priority: 99, tier: "local" },
+        resumable: { behavior: "claude-json", parser: "claude-json", priority: 4, tier: "subscription", resumeArgs: ["--resume", "{session}"] },
+      }),
+    ),
+  };
+  app = await buildApp(config);
+  server = createHttpServer(app.switchboard, { token: TOKEN, maxPromptChars: config.maxPromptChars });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+async function connect(token = TOKEN): Promise<Client> {
+  const client = new Client({ name: "test", version: "0" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }),
+  );
+  return client;
+}
+
+async function call(client: Client, name: string, args: Record<string, unknown> = {}) {
+  const res = await client.callTool({ name, arguments: args });
+  const text = (res.content as { type: string; text: string }[])[0].text;
+  return { isError: !!res.isError, body: JSON.parse(text) };
+}
+
+describe("MCP over HTTP", () => {
+  beforeAll(() => start([]));
+  afterAll(() => new Promise<void>((r) => server.close(() => r())));
+
+  it("serves an unauthenticated health check", async () => {
+    const res = await fetch(`${baseUrl}/health`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true });
+  });
+
+  it("rejects missing and wrong tokens", async () => {
+    const none = await fetch(`${baseUrl}/mcp`, { method: "POST", body: "{}", headers: { "content-type": "application/json" } });
+    expect(none.status).toBe(401);
+    expect(none.headers.get("www-authenticate")).toMatch(/Bearer/);
+    await expect(connect("w".repeat(48))).rejects.toThrow();
+  });
+
+  it("logs one line per request with the caller and MCP method, never the token or prompt", async () => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    try {
+      const client = await connect();
+      await call(client, "ask", { prompt: "secret prompt text", provider: "primary" });
+      await client.close();
+      await fetch(`${baseUrl}/mcp`, { method: "POST", body: "{}", headers: { "content-type": "application/json", "tailscale-user-login": "someone@example.com" } });
+    } finally {
+      spy.mockRestore();
+    }
+    const requests = lines.filter((l) => l.includes('"msg":"request"')).map((l) => JSON.parse(l));
+    expect(requests).toContainEqual(expect.objectContaining({ method: "POST", path: "/mcp", status: 200, rpc: "tools/call ask" }));
+    expect(requests).toContainEqual(expect.objectContaining({ status: 401, peer: "someone@example.com" }));
+    expect(requests.every((r) => typeof r.ms === "number")).toBe(true);
+    const all = lines.join("");
+    expect(all).not.toContain(TOKEN);
+    expect(all).not.toContain("secret prompt text");
+  });
+
+  it("lists the tools", async () => {
+    const client = await connect();
+    const names = (await client.listTools()).tools.map((t) => t.name).sort();
+    expect(names).toEqual(["ask", "cancel_task", "check_update", "delegate", "fanout", "get_instructions", "get_task", "list_memories", "list_projects", "list_tasks", "read_memory", "set_routing", "switchboard_providers", "update_switchboard"]);
+    await client.close();
+  });
+
+  it("auto-routes an ask past a rate-limited provider and records the cooldown", async () => {
+    const client = await connect();
+    const { body } = await call(client, "ask", { prompt: "what is 2+2" });
+    expect(body).toMatchObject({ status: "succeeded", outcome: { ok: true, provider: "primary" } });
+    expect(body.outcome.text).toContain("what is 2+2");
+    expect(body.outcome.attempts.map((a: { outcome: string }) => a.outcome)).toEqual(["quota", "ok"]);
+
+    const { body: status } = await call(client, "switchboard_providers");
+    const limited = status.providers.find((p: { id: string }) => p.id === "limited");
+    expect(limited).toMatchObject({ installed: true, readyNow: false, provider: { lastFailureKind: "quota" } });
+    expect(limited.provider.cooldownRemainingMs).toBeGreaterThan(0);
+    await client.close();
+  });
+
+  it("fans out to several distinct providers", async () => {
+    const client = await connect();
+    const { body } = await call(client, "fanout", { prompt: "compare", count: 2 });
+    expect(body.status).toBe("succeeded");
+    expect(body.outcome.answers.map((a: { provider: string; ok: boolean }) => [a.provider, a.ok])).toEqual([
+      ["primary", true],
+      ["backup", true],
+    ]);
+    await client.close();
+  });
+
+  it("delegates an agent task inside an allowed project and returns a resumable session", async () => {
+    const client = await connect();
+    const { body } = await call(client, "delegate", { prompt: "review", cwd: "proj", provider: "resumable" });
+    expect(body.outcome).toMatchObject({ ok: true, provider: "resumable", sessionId: "sess-1" });
+    const resumed = await call(client, "delegate", { prompt: "continue", cwd: "proj", provider: "resumable", session_id: "sess-1" });
+    expect(resumed.body.outcome.ok).toBe(true);
+    await client.close();
+  });
+
+  it("refuses write mode when disabled, paths outside the roots, and orphan session ids", async () => {
+    const client = await connect();
+    const write = await call(client, "delegate", { prompt: "edit", cwd: "proj", mode: "write" });
+    expect(write).toMatchObject({ isError: true, body: { error: expect.stringMatching(/write mode is disabled/) } });
+    const outside = await call(client, "delegate", { prompt: "x", cwd: "/etc" });
+    expect(outside).toMatchObject({ isError: true, body: { error: expect.stringMatching(/outside the allowed roots/) } });
+    const escape = await call(client, "delegate", { prompt: "x", cwd: "../../.." });
+    expect(escape.isError).toBe(true);
+    const orphan = await call(client, "delegate", { prompt: "x", session_id: "abc" });
+    expect(orphan.body.error).toMatch(/requires provider/);
+    await client.close();
+  });
+
+  it("enforces the prompt size limit", async () => {
+    const client = await connect();
+    const res = await client.callTool({ name: "ask", arguments: { prompt: "x".repeat(1001) } });
+    expect(res.isError).toBe(true);
+    await client.close();
+  });
+
+  it("returns a task id immediately with wait_seconds 0, then get_task waits for the result", async () => {
+    const client = await connect();
+    const { body } = await call(client, "ask", { prompt: "later", provider: "backup", wait_seconds: 0 });
+    expect(body.task_id).toMatch(/^[0-9a-f-]{36}$/);
+    const done = await call(client, "get_task", { task_id: body.task_id, wait_seconds: 10 });
+    expect(done.body).toMatchObject({ status: "succeeded", outcome: { provider: "backup" } });
+    const listed = await call(client, "list_tasks");
+    expect(listed.body.tasks.some((t: { id: string }) => t.id === body.task_id)).toBe(true);
+    await client.close();
+  });
+
+  it("runs ask in an empty scratch directory, not in a project root", async () => {
+    const client = await connect();
+    const { body } = await call(client, "ask", { prompt: "pwd", provider: "where" });
+    expect(body.outcome.text).toBe(path.join(root, ".state", "ask-scratch"));
+    await client.close();
+  });
+
+  it("routes best fit by default and honors a per-call free_first override", async () => {
+    const client = await connect();
+    const best = await call(client, "ask", { prompt: "prove it", task: ["reasoning"] });
+    expect(best.body.outcome.provider).toBe("expert");
+    const cheap = await call(client, "ask", { prompt: "prove it", task: ["reasoning"], strategy: "free_first" });
+    expect(cheap.body.outcome.provider).toBe("primary");
+    await client.close();
+  });
+
+  it("changes the default strategy with set_routing and persists it", async () => {
+    const client = await connect();
+    const set = await call(client, "set_routing", { strategy: "free_first" });
+    expect(set.body).toMatchObject({ strategy: "free_first" });
+    const saved = JSON.parse(await readFile(path.join(root, ".state", "settings.json"), "utf8"));
+    expect(saved.strategy).toBe("free_first");
+
+    const routed = await call(client, "ask", { prompt: "prove it", task: ["reasoning"] });
+    expect(routed.body.outcome.provider).toBe("primary");
+    const { body: status } = await call(client, "switchboard_providers");
+    expect(status.routing.strategy).toBe("free_first");
+
+    await call(client, "set_routing", { strategy: "best_fit" });
+    expect((await call(client, "ask", { prompt: "prove it", task: ["reasoning"] })).body.outcome.provider).toBe("expert");
+    const bad = await client.callTool({ name: "set_routing", arguments: { strategy: "cheapest" } });
+    expect(bad.isError).toBe(true);
+    await client.close();
+  });
+
+  it("sets a provider priority for a task with set_routing, persists it, and clears it", async () => {
+    const client = await connect();
+    const set = await call(client, "set_routing", { task_priority: { task: "code", providers: ["backup", "primary"] } });
+    expect(set.body.taskPriority).toEqual({ code: ["backup", "primary"] });
+    const saved = JSON.parse(await readFile(path.join(root, ".state", "settings.json"), "utf8"));
+    expect(saved.taskPriority).toEqual({ code: ["backup", "primary"] });
+    expect((await call(client, "ask", { prompt: "x", task: ["code"] })).body.outcome.provider).toBe("backup");
+    expect((await call(client, "ask", { prompt: "x", task: ["reasoning"] })).body.outcome.provider).toBe("expert");
+    const unknown = await call(client, "set_routing", { task_priority: { task: "code", providers: ["nope"] } });
+    expect(unknown).toMatchObject({ isError: true, body: { error: expect.stringMatching(/unknown provider.*nope/) } });
+    const cleared = await call(client, "set_routing", { task_priority: { task: "code", providers: [] } });
+    expect(cleared.body.taskPriority).toEqual({});
+    const empty = await client.callTool({ name: "set_routing", arguments: {} });
+    expect(empty.isError).toBe(true);
+    await client.close();
+  });
+
+  it("serves the orchestration brief and version, and announces them at connect", async () => {
+    const client = await connect();
+    const { body } = await call(client, "get_instructions");
+    expect(body.version).toMatch(/^\d+\.\d+\.\d+/);
+    expect(body.instructions).toMatch(/orchestrator/i);
+    expect(body.instructions).toContain("get_instructions");
+    expect(client.getInstructions()).toContain("get_instructions");
+    await client.close();
+  });
+
+  it("reports the version and why it cannot update, and needs confirm to update", async () => {
+    const client = await connect();
+    const { body } = await call(client, "check_update");
+    expect(body).toMatchObject({ canUpdate: false, updateAvailable: false, reason: expect.stringMatching(/not a git checkout/) });
+    expect(body.current.version).toMatch(/^\d+\.\d+\.\d+/);
+    const unconfirmed = await client.callTool({ name: "update_switchboard", arguments: {} });
+    expect(unconfirmed.isError).toBe(true);
+    const refused = await call(client, "update_switchboard", { confirm: true });
+    expect(refused).toMatchObject({ isError: true, body: { error: expect.stringMatching(/up to date|Cannot update/) } });
+    await client.close();
+  });
+
+  it("says memories are off until the user opts in", async () => {
+    const client = await connect();
+    const off = await call(client, "list_memories", {});
+    expect(off).toMatchObject({ isError: true, body: { error: expect.stringMatching(/SWITCHBOARD_MEMORIES/) } });
+    await client.close();
+  });
+
+  it("lists projects under the allowed roots", async () => {
+    const client = await connect();
+    const { body } = await call(client, "list_projects");
+    expect(body.projects.map((p: { name: string }) => p.name)).toEqual(["proj"]);
+    await client.close();
+  });
+});
+
+describe("write mode limited to listed providers", () => {
+  beforeAll(() => start(["backup"]));
+  afterAll(() => new Promise<void>((r) => server.close(() => r())));
+
+  it("routes write work only to providers allowed to write", async () => {
+    const client = await connect();
+    const { body } = await call(client, "delegate", { prompt: "edit", cwd: "proj", mode: "write" });
+    expect(body.outcome).toMatchObject({ ok: true, provider: "backup" });
+    expect(body.outcome.text).toContain("--write");
+    const agent = await call(client, "delegate", { prompt: "review", cwd: "proj" });
+    expect(agent.body.outcome.provider).toBe("primary");
+    await client.close();
+  });
+
+  it("tells Muse which providers may write", async () => {
+    const client = await connect();
+    const { body } = await call(client, "switchboard_providers");
+    const canWrite = Object.fromEntries(body.providers.map((p: { id: string; canWrite: boolean }) => [p.id, p.canWrite]));
+    expect(canWrite).toMatchObject({ backup: true, primary: false, expert: false });
+    await client.close();
+  });
+
+  it("refuses write mode pinned to a provider that may not write, and says which may", async () => {
+    const client = await connect();
+    const pinned = await call(client, "delegate", { prompt: "edit", cwd: "proj", mode: "write", provider: "primary" });
+    expect(pinned).toMatchObject({ isError: true, body: { error: expect.stringMatching(/primary may not write.*backup/) } });
+    await client.close();
+  });
+});
+
+describe("memories shared with Muse", () => {
+  beforeAll(() => start([], ["projects"]));
+  afterAll(() => new Promise<void>((r) => server.close(() => r())));
+
+  it("lists, searches and reads memories with secrets redacted", async () => {
+    const client = await connect();
+    const { body } = await call(client, "list_memories", { query: "pnpm" });
+    expect(body.sources).toEqual(["projects"]);
+    expect(body.memories.map((m: { id: string }) => m.id)).toEqual(["projects:proj/CLAUDE.md"]);
+    const read = await call(client, "read_memory", { id: "projects:proj/CLAUDE.md" });
+    expect(read.body.content).toContain("Use pnpm.");
+    expect(read.body.content).not.toContain("sk-proj");
+    const missing = await call(client, "read_memory", { id: "claude:CLAUDE.md" });
+    expect(missing).toMatchObject({ isError: true, body: { error: expect.stringMatching(/not found/) } });
+    await client.close();
+  });
+});

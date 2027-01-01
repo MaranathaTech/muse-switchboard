@@ -1,0 +1,146 @@
+import { execFile, spawn } from "node:child_process";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import { APP_DIR } from "../shared/version.js";
+
+const run = promisify(execFile);
+const GIT_TIMEOUT_MS = 30_000;
+/** A run still marked "running" after this long is treated as dead, so a crash cannot block updates forever. */
+const STALE_RUN_MS = 20 * 60_000;
+
+export interface VersionRef {
+  version: string;
+  commit: string;
+}
+
+export interface UpdateStatus {
+  state: "running" | "succeeded" | "rolled_back" | "failed";
+  step?: string;
+  from?: VersionRef;
+  to?: VersionRef;
+  startedAt?: string;
+  finishedAt?: string;
+  error?: string;
+  report?: string;
+  backup?: string;
+}
+
+export interface UpdateCheck {
+  current: VersionRef;
+  latest?: VersionRef;
+  behind: number;
+  changes: string[];
+  updateAvailable: boolean;
+  canUpdate: boolean;
+  reason?: string;
+  lastUpdate?: UpdateStatus;
+}
+
+export interface UpdaterOptions {
+  appDir: string;
+  stateDir: string;
+  /** SWITCHBOARD_SELF_UPDATE; checks still work when false. */
+  enabled: boolean;
+  /** Starts scripts/self-update.sh outside the service, which it restarts. */
+  launch?: (args: string[]) => void;
+}
+
+/** Checks the checkout against its upstream branch and starts scripts/self-update.sh. */
+export class Updater {
+  private readonly statusFile: string;
+
+  constructor(private readonly opts: UpdaterOptions) {
+    this.statusFile = path.join(opts.stateDir, "update-status.json");
+  }
+
+  private git(...args: string[]): Promise<string> {
+    return run("git", ["-C", this.opts.appDir, ...args], { timeout: GIT_TIMEOUT_MS }).then((r) => r.stdout.trim());
+  }
+
+  private async versionAt(ref: string): Promise<VersionRef> {
+    const pkg = ref === "HEAD"
+      ? await readFile(path.join(this.opts.appDir, "package.json"), "utf8")
+      : await this.git("show", `${ref}:package.json`);
+    return { version: JSON.parse(pkg).version, commit: (await this.git("rev-parse", ref)).slice(0, 12) };
+  }
+
+  async lastUpdate(): Promise<UpdateStatus | undefined> {
+    try {
+      return JSON.parse(await readFile(this.statusFile, "utf8")) as UpdateStatus;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async check(): Promise<UpdateCheck> {
+    const pkgVersion = JSON.parse(await readFile(path.join(this.opts.appDir, "package.json"), "utf8")).version as string;
+    const lastUpdate = await this.lastUpdate();
+    const none = (reason: string): UpdateCheck => ({
+      current: { version: pkgVersion, commit: "" },
+      behind: 0,
+      changes: [],
+      updateAvailable: false,
+      canUpdate: false,
+      reason,
+      lastUpdate,
+    });
+    const top = await this.git("rev-parse", "--show-toplevel").catch(() => "");
+    if (!top || path.resolve(top) !== path.resolve(this.opts.appDir)) return none("not a git checkout, so it cannot update itself");
+    const current = await this.versionAt("HEAD");
+    const upstream = await this.git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}").catch(() => "");
+    if (!upstream) return { ...none("the checkout has no upstream branch to update from"), current };
+    const remote = upstream.split("/")[0];
+    try {
+      await this.git("fetch", "--quiet", remote);
+    } catch (err) {
+      return { ...none(`could not reach ${remote}: ${(err as Error).message.split("\n")[0]}`), current };
+    }
+    const behind = Number(await this.git("rev-list", "--count", `HEAD..${upstream}`));
+    const latest = await this.versionAt(upstream);
+    const changes = behind ? (await this.git("log", "--format=%s", "-n", "20", `HEAD..${upstream}`)).split("\n").filter(Boolean) : [];
+    const dirty = (await this.git("status", "--porcelain", "--untracked-files=no")) !== "";
+    const reason = !this.opts.enabled
+      ? "self-update is turned off (SWITCHBOARD_SELF_UPDATE=0)"
+      : dirty
+        ? "the checkout has local changes; commit or stash them first"
+        : !behind
+          ? undefined
+          : (await this.git("merge-base", "--is-ancestor", "HEAD", upstream).then(() => false, () => true))
+            ? "the checkout has commits that are not upstream, so it cannot fast-forward"
+            : undefined;
+    return { current, latest, behind, changes, updateAvailable: behind > 0, canUpdate: behind > 0 && !reason, reason, lastUpdate };
+  }
+
+  async start(): Promise<{ started: true; from: VersionRef; to: VersionRef }> {
+    const last = await this.lastUpdate();
+    if (last?.state === "running" && Date.now() - Date.parse(last.startedAt ?? "") < STALE_RUN_MS) {
+      throw new Error("An update is already running; check_update shows its progress");
+    }
+    const c = await this.check();
+    if (!c.updateAvailable) throw new Error(`Already up to date (${c.current.version}, ${c.current.commit})${c.reason ? `: ${c.reason}` : ""}`);
+    if (!c.canUpdate) throw new Error(`Cannot update: ${c.reason}`);
+    const status: UpdateStatus = { state: "running", step: "starting", from: c.current, to: c.latest, startedAt: new Date().toISOString() };
+    await mkdir(this.opts.stateDir, { recursive: true });
+    await writeFile(this.statusFile, JSON.stringify(status));
+    (this.opts.launch ?? launchDetached)([path.join(APP_DIR, "scripts", "self-update.sh"), this.opts.appDir, this.opts.stateDir]);
+    return { started: true, from: c.current, to: c.latest! };
+  }
+}
+
+/**
+ * The updater restarts the service that started it, so it must not be in the service's process
+ * group (launchd) or cgroup (systemd): on systemd it runs as its own transient user unit.
+ */
+function launchDetached([script, ...args]: string[]): void {
+  const env = { ...process.env };
+  if (process.platform === "linux" && process.env.INVOCATION_ID) {
+    const pass = ["PATH", "HOME", "SWITCHBOARD_BUG_REPORTS"].flatMap((k) => (env[k] ? [`--setenv=${k}=${env[k]}`] : []));
+    spawn("systemd-run", ["--user", "--collect", "--quiet", `--unit=muse-switchboard-update-${Date.now()}`, ...pass, "/bin/bash", script, ...args], {
+      detached: true,
+      stdio: "ignore",
+    }).unref();
+    return;
+  }
+  spawn("/bin/bash", [script, ...args], { detached: true, stdio: "ignore", env }).unref();
+}

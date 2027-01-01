@@ -1,0 +1,350 @@
+# muse-switchboard
+
+Make **Meta Muse** your main orchestrator and let it hand work to every other AI you have access to.
+That means Claude Code, OpenAI Codex, Antigravity CLI, Gemini CLI, Qwen Code, GitHub Copilot CLI,
+Grok Build (formerly Cursor), opencode's free Zen models, your [mtcode kit](https://github.com/MaranathaTech/opencode-kit), and local
+Ollama models. It uses **the free and subscription tiers of accounts you sign into once, with no API
+keys**. The one exception is opt-in: mtcode bills its own keys per token, and the switchboard never
+sees them.
+
+```
+ Meta Muse (cloud VM on your tailnet)
+      │  MCP over HTTPS, bearer token
+      ▼
+ Tailscale Serve   https://<machine>.<tailnet>.ts.net/mcp   (tailnet only; Funnel optional)
+      │
+      ▼
+ muse-switchboard  (this machine, Linux or macOS, 127.0.0.1:8790)
+      │  quota ledger · router · failover · task queue
+      ├── agy           free    Antigravity CLI, free Google account (weekly quota)
+      ├── opencode      free    Zen "-free" models, no account (one shared daily quota)
+      ├── grok          free    Grok Build, formerly Cursor (limited free X tier)
+      ├── openrouter    free    OpenRouter ":free" models via the mtcode kit (50/day, 1000 with $10 credit)
+      ├── copilot       free    Copilot Free (≈50 requests/month)
+      ├── codex         sub     ChatGPT Plus or higher
+      ├── gemini        sub     Gemini Code Assist license (free personal sign-in ended 2026-06)
+      ├── claude        sub     Claude plan
+      ├── qwen          sub     Qwen subscription (free OAuth ended 2026-04)
+      ├── mtcode        sub     mtcode kit: GLM via Z.ai/Fireworks, your keys, pay per token
+      └── ollama        local   unlimited, runs on this machine
+
+Provider plans change often. This list was checked on 2026-12-31. `switchboard_providers` and
+`doctor` show what actually works on your machine.
+```
+
+## How it gets the most out of every provider
+
+- **Official CLIs, your own sign-ins.** Each provider is driven through its own CLI in headless
+  mode, using the OAuth login that CLI stores under your home directory.
+- **No API keys.** `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` and every other
+  `*_API_KEY` variable are stripped from the child processes. No CLI can quietly fall back to
+  pay-per-token billing.
+- **Routing you can change from Muse** (see [Routing](#routing)): best fit for the task by
+  default, or free tiers first to save subscription credits.
+- **Rotation.** Lanes of equal rank rotate least-recently-used. opencode's free models are each a
+  separate lane, so load spreads across all of them. A model that is blocked for your account or
+  region is benched for a day.
+- **Lean calls.** Claude Code runs `ask` without tools, MCP servers or skills. That uses about 60%
+  less of your subscription quota per question.
+- **Isolation.** Prompts from Muse never reach your own MCP servers (mail, GitHub, cloud consoles):
+  - Claude Code runs with `--strict-mcp-config`.
+  - opencode runs as a private server with an empty config.
+  - The exception is mtcode, which keeps your kit's MCP servers so its agents can read mail and
+    GitHub. It runs in the kit's headless mode (`MTCODE_HEADLESS=1`): anything that would ask you
+    is refused, and `git push` and GitHub CLI writes are refused, so it can read but not send,
+    push or change anything outside the project.
+- **Quota ledger.** Every request is counted in rolling minute, hour, day and 30-day windows,
+  persisted in `~/.local/state/muse-switchboard/ledger.json`. A lane at its configured limit is
+  skipped before it can error.
+- **Failover.** When a CLI reports a rate limit or usage cap (429, `RESOURCE_EXHAUSTED`,
+  "usage limit reached… resets at 3pm"…), the lane is cooled down until the reset time it
+  reported, and the task moves to the next lane.
+- **Error handling per failure type:**
+  - Sign-in failure: cools the whole provider down for an hour and shows in `switchboard_providers`.
+  - Hung model: a 90 s per-attempt limit in ask mode cools that lane down for 30 minutes.
+  - Lane whose last attempt failed: ranked behind its healthy siblings afterward.
+- **Fan-out.** One question can go to several providers at once, so Muse can compare answers and
+  free capacity isn't left idle.
+
+## Routing
+
+Every provider has 0–10 **fit scores** per task type: `code`, `reasoning`, `research`,
+`long-context`, `writing`, `fast`, `private`, plus a `default`. Muse says what kind of work a call
+is with `task: [...]`. With several tags the scores are averaged. `delegate` assumes `["code"]`.
+
+| Strategy | Order | Use it when |
+|---|---|---|
+| `best_fit` (default) | Highest fit for the task first; a tie goes to the cheaper tier | You want the best answer. The top model is used until its quota runs out, then the next best takes over |
+| `free_first` | Free tiers, then subscriptions, then local; best fit within each tier | You want to save subscription credits for later |
+
+Either way, a lane that is rate-limited, at its configured limit, signed out or hung is skipped,
+and the task fails over to the next lane in the same order. Within equal rank, healthy lanes come
+before recently failed ones, then least recently used.
+
+**Changing it on the fly from Muse:**
+
+- *"Save my Claude credits for the rest of the week."* Muse calls `set_routing` with
+  `strategy: "free_first"`. This is saved in `~/.local/state/muse-switchboard/settings.json` and
+  survives restarts.
+- *"Give me the best answer on this one."* Muse passes `strategy: "best_fit"` on that single `ask`,
+  `delegate` or `fanout` call.
+- *"For coding, use Claude, then mtcode, then Codex."* Muse calls `set_routing` with
+  `task_priority: { task: "code", providers: ["claude", "mtcode", "codex"] }`. Those providers are
+  tried first, in that order, for any request tagged `code`; the rest follow in the usual order.
+  The first of a request's tags that has a list decides. An empty `providers` list clears it. This
+  is also saved in `settings.json`.
+- `switchboard_providers` reports the current strategy, task priorities, each provider's fit
+  scores, and `canWrite`.
+
+**Per-model scores.** A provider's scores apply to its typical model. When a model id gives its
+size, the switchboard shifts them: under 4B loses 3 points, under 10B loses 1, 40B to 150B gains 1,
+and 150B or more gains 2. `fast` and `private` are never shifted. So OpenRouter's 550B free model
+ranks ahead of its 1.7B one. Set exact scores per model with `modelQuality` globs, applied in order:
+
+```json
+"openrouter": { "modelQuality": { "z-ai/*": { "code": 9 }, "liquid/*": { "default": 1 } } }
+```
+
+`switchboard_providers` shows the resulting scores for every lane.
+
+The built-in fit scores are a starting opinion. Tune them per provider with `quality` in the
+config file, and set the startup defaults with `"strategy"` and `"taskPriority"`.
+
+### Terms of service
+
+Every provider is used through its own official client, signed in to your own account, for your
+own work. That is what each of these free and paid plans is for. The switchboard deliberately does
+**not**:
+
+- scrape web chat UIs
+- reuse OAuth tokens outside the CLI that owns them
+- rotate several accounts on one provider to multiply its quota
+
+Those break most providers' terms and get accounts banned.
+
+## Tools Muse gets
+
+| Tool | What it does |
+|---|---|
+| `switchboard_providers` | Current routing strategy; installed CLIs, fit scores, models, usage windows, cooldowns, and which can take work now |
+| `set_routing` | Change the default strategy (`best_fit` or `free_first`) and per-task provider priorities; persisted |
+| `ask` | One self-contained question, auto-routed with failover (no file access) |
+| `delegate` | Run a coding agent in a project directory. `mode: "agent"` reads only; `"write"` may edit, with providers allowed to write. Returns a `session_id` to continue later with the same provider |
+| `fanout` | Same question to 2–8 different providers in parallel; every answer comes back |
+| `get_task` / `cancel_task` / `list_tasks` | Work runs in the background; calls wait up to 50 s, then return a `task_id` to poll |
+| `list_memories` | What your other AI tools remember (opt-in, see below): search, list and page, newest first |
+| `read_memory` | The full text of one memory, secrets redacted |
+| `get_instructions` | The current orchestration brief and switchboard version |
+| `check_update` | Installed version, whether a newer one is available and what changed, and how the last update went |
+| `update_switchboard` | Update after the user agrees: backup, update, test, restart, roll back and report on failure |
+| `list_projects` | Directories under `ALLOWED_ROOTS` that `delegate` may use |
+
+Every routed call accepts `provider` (pin one), `model`, `task` (task-type tags used for fit), and
+`strategy` (per-call override).
+
+## Setup
+
+Requires Node 22+, Tailscale, and either **Linux** with systemd or **macOS**. On macOS the service
+is a launchd agent; Node can come from Homebrew, nvm or the nodejs.org installer.
+
+One command does everything:
+
+```sh
+scripts/setup.sh
+```
+
+It asks before anything that runs a vendor installer, uses sudo or publishes to the internet. It
+is safe to re-run. The seven steps:
+
+1. Checks prerequisites.
+2. Builds and runs the tests.
+3. Installs the AI CLIs. The npm ones install automatically; each vendor installer asks first.
+4. Walks you through signing in to every provider that reports it is signed out.
+5. Installs the background service (systemd on Linux, launchd on macOS), asking which folders
+   Muse may work in and whether agents may edit files.
+6. Publishes it on your tailnet with Tailscale Serve (`--funnel` publishes on the internet instead).
+7. Tests every provider, prints the Muse connection steps, and offers to copy the token to your
+   clipboard.
+
+Options: `--yes` (accept every default), `--roots=DIR[,DIR]`, `--allow-write`, `--funnel`, `--no-publish`.
+
+The steps are also available on their own:
+
+```sh
+node dist/cli.js doctor          # what is installed, how to sign in, publishing status
+node dist/cli.js login           # sign in to every provider that reports it is signed out
+node dist/cli.js probe           # sends "PONG" through every installed provider
+scripts/install-clis.sh          # npm-installable CLIs
+scripts/install-service.sh       # background service (reads ALLOWED_ROOTS, SWITCHBOARD_ALLOW_WRITE)
+scripts/publish.sh [--funnel]    # prints https://<machine>.<tailnet>.ts.net/mcp
+scripts/uninstall-service.sh     # removes the service (keeps token, config and ledger)
+```
+
+**Tailnet only vs. Funnel.** By default the switchboard is reachable only from devices on your
+tailnet, which is the safer choice when Muse's VM is signed in to your tailnet. Lock it down further
+with a tailnet policy grant that lets only Muse's node reach this machine on port 443. Use
+`--funnel` only for clients that cannot join the tailnet; the bearer token is then the only
+barrier. Funnel must be allowed for this node in the tailnet policy (the admin console offers to
+add the `funnel` node attribute the first time you run it).
+
+### macOS notes
+
+- **Tailscale CLI.** The scripts and `doctor` find the CLI inside `Tailscale.app` when `tailscale`
+  is not on PATH. Set `TAILSCALE_BIN` to override. If `tailscale funnel` is refused by your
+  Tailscale build, use the standalone build from tailscale.com or `brew install tailscale`.
+- **Staying awake.** The launchd agent runs under `caffeinate -s`, so the Mac does not sleep while
+  on AC power and Muse can always reach it. On battery, or with the lid closed and no external
+  display, macOS still sleeps. Install with `KEEP_AWAKE=0` to skip `caffeinate`.
+- **Must be logged in.** The agent runs in your login session, because Claude Code keeps its
+  sign-in in the login keychain. It starts at login and restarts if it crashes.
+- **Logs** are in `~/Library/Logs/muse-switchboard.log`. On Linux use
+  `journalctl --user -u muse-switchboard -f`.
+
+### Connect Muse
+
+In a Muse chat:
+
+> Create a custom connector for the MCP server at `https://<machine>.<tailnet>.ts.net/mcp`. It uses
+> Streamable HTTP with bearer token authentication. Ask me for the token through the secure
+> credential prompt, then list its tools.
+
+Enter `SWITCHBOARD_TOKEN` only in Muse's secure credential prompt, never in the chat text. Then
+paste the short prompt in [docs/muse-orchestrator-prompt.md](docs/muse-orchestrator-prompt.md) into
+Muse once. It tells Muse to fetch the full brief from the switchboard (`get_instructions`) at the
+start of every conversation. The brief itself is
+[docs/muse-instructions.md](docs/muse-instructions.md), so edits and updates reach Muse without
+pasting anything again.
+
+### Updates
+
+Muse checks for a new switchboard version once a day with `check_update` and asks you before
+installing it. With your yes, `update_switchboard` runs `scripts/self-update.sh` outside the service:
+
+1. Backs up the current build and commit to `~/.local/state/muse-switchboard/backups/` (the three
+   newest are kept).
+2. Fast-forwards the checkout to its upstream branch, then runs `npm ci`, the build and the tests.
+3. Restarts the service and waits for the new version to answer.
+
+If any step fails, it restores the backup, restarts the old version and files a GitHub issue on
+MaranathaTech/muse-switchboard. The issue has the versions, OS, failed step and the last lines of
+its log, with home paths shortened and secrets redacted. It needs a signed-in `gh`; set
+`SWITCHBOARD_BUG_REPORTS=0` to turn reports off. The checkout must have no local changes.
+`SWITCHBOARD_SELF_UPDATE=0` turns updating off; checking still works.
+
+### Add the mtcode kit (optional)
+
+[opencode-kit](https://github.com/MaranathaTech/opencode-kit) is a hardened OpenCode setup, run as the
+`mtcode` command, with GLM through Z.ai or Fireworks on your own pay-per-token keys. When `mtcode` is
+on PATH, the switchboard picks it up as the `mtcode` provider, ranked just behind Claude for code.
+If the kit has an OpenRouter key (`mtcode key openrouter`), the `openrouter` provider also appears,
+with one lane per OpenRouter `:free` model. They share OpenRouter's daily free allowance: 50 requests,
+or 1,000 once the account has bought $10 of credits. Raise the switchboard's limit in the config
+file (`"openrouter": { "limits": { "perDay": 1000 } }`) if yours is higher.
+
+1. Clone [opencode-kit](https://github.com/MaranathaTech/opencode-kit) and run `./install-mtcode.sh`.
+   It asks for a provider and key and stores the key in your keychain, or a private file when there
+   is none. The kit is tested on Linux; its macOS support has not been run yet.
+2. Check it with `mtcode doctor`.
+3. Restart the switchboard: `systemctl --user restart muse-switchboard` (Linux) or
+   `launchctl kickstart -k gui/$(id -u)/com.maranathatech.muse-switchboard` (macOS).
+
+The switchboard always runs it in the kit's headless mode (`MTCODE_HEADLESS=1`), with the kit's
+`chat` agent for `ask`, `plan` for read-only `delegate` and `auto-build` for write-mode coding. Its agents can read
+your mail and GitHub through the kit's MCP servers, but anything that would ask you is refused, and
+so are `git push` and GitHub CLI writes.
+
+## Configuration
+
+Environment (`~/.config/muse-switchboard/env` for the service):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SWITCHBOARD_TOKEN` | required | Bearer token, at least 32 characters (`node dist/cli.js token`) |
+| `SWITCHBOARD_HOST` / `SWITCHBOARD_PORT` | `127.0.0.1` / `8790` | Listen address. Keep it on loopback; Tailscale Serve/Funnel proxies to it |
+| `ALLOWED_ROOTS` | `$HOME` | Comma-separated directories `delegate` may work in |
+| `SWITCHBOARD_SELF_UPDATE` | `1` | `0` stops `update_switchboard` from updating (checks still work) |
+| `SWITCHBOARD_BUG_REPORTS` | `1` | `0` stops failed updates from filing a GitHub issue |
+| `SWITCHBOARD_MEMORIES` | `0` | `all` shares every memory source with Muse; a comma list such as `claude,projects` shares only those |
+| `SWITCHBOARD_ALLOW_WRITE` | `0` | `1` lets every provider run `delegate` in `write` mode (agents may edit files); a comma list such as `mtcode,claude` allows only those |
+| `MAX_CONCURRENT_TASKS` | `4` | Provider CLIs running at once |
+| `ASK_TIMEOUT_SECONDS` | `300` | Total budget for an `ask` or `fanout` task |
+| `ATTEMPT_TIMEOUT_SECONDS` | `90` | Per-lane limit in ask mode before failing over |
+| `TASK_TIMEOUT_SECONDS` | `1800` | Budget for a `delegate` task |
+| `MAX_PROMPT_CHARS` | `100000` | Prompt size limit |
+| `SWITCHBOARD_CONFIG` | `~/.config/muse-switchboard/config.json` | Optional provider overrides |
+| `SWITCHBOARD_STATE_DIR` | `~/.local/state/muse-switchboard` | Where the quota ledger and routing setting live |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` (JSON lines on stderr) |
+
+The optional config file ([switchboard.example.json](switchboard.example.json)) can:
+
+- set the startup routing `strategy`
+- tune per-provider fit scores with `quality`
+- shallow-merge overrides onto any built-in provider: limits, priority, default model, enable or
+  disable it, argument templates
+- filter discovered models
+- add new CLIs: give a `bin`, a `tier`, per-mode argument templates, and a parser (`text`,
+  `claude-json`, `gemini-json`, `opencode-jsonl`)
+
+Vendors change CLI flags often. When a provider starts failing in `probe`, fix its `modes` in the
+config file rather than in code.
+
+### Sharing memories with Muse
+
+If you have used Claude Code, Codex or the others for a while, they know a lot about you and your
+projects. With `SWITCHBOARD_MEMORIES` set, Muse can read that through `list_memories` and
+`read_memory`, so it starts with the same context. It is off by default; `setup.sh` asks, or pass
+`--memories=all`.
+
+| Source | What is shared |
+|---|---|
+| `claude` | `~/.claude/CLAUDE.md` and Claude Code's per-project memories (`~/.claude/projects/*/memory/*.md`) |
+| `codex` | `~/.codex/AGENTS.md` |
+| `gemini` | `~/.gemini/GEMINI.md` |
+| `qwen` | `~/.qwen/QWEN.md` |
+| `copilot` | `~/.copilot/copilot-instructions.md` |
+| `mtcode` | The mtcode kit's per-project memories (`~/.local/share/mtcode/memory`) |
+| `projects` | `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `QWEN.md` and `.github/copilot-instructions.md` in each project under `ALLOWED_ROOTS` |
+
+- Muse reads on demand; nothing is sent until it asks.
+- Secrets (API keys, tokens, private keys, `PASSWORD=` style values, URL passwords) are redacted.
+- Only regular files are read. Symlinks are never followed, so a cloned repo cannot point its
+  `CLAUDE.md` at a key file.
+- Muse runs on Meta's servers, so shared memories leave this machine. They are already sent to
+  each tool's own provider, but sharing gives Meta all of them together.
+
+### Write mode and safety
+
+The endpoint is public, so the bearer token is the only lock. Treat it like an SSH key.
+
+- **Read-only by default.** `delegate` runs agents read-only unless you set
+  `SWITCHBOARD_ALLOW_WRITE=1`. Even then, edits are limited to `ALLOWED_ROOTS`. Symlinks are
+  resolved, and `..` escapes are rejected.
+- **Ask mode has no tools.** Ask mode runs each CLI in its most restricted mode (Claude `plan`,
+  Codex `read-only` sandbox, opencode `plan` agent).
+- **Rotating the token.** Edit the env file, restart the service, and update the token in Muse.
+  On Linux run `systemctl --user restart muse-switchboard`. On macOS run
+  `launchctl kickstart -k gui/$(id -u)/com.maranathatech.muse-switchboard`.
+- **Unpublishing.** `tailscale serve reset` takes the endpoint offline instantly, tailnet and Funnel alike.
+
+## Development
+
+```sh
+npm run typecheck          # src and tests
+npm run test:unit          # pure logic: parsers, quota signals, ledger, router, config, task store
+npm run test:integration   # real child processes, the full MCP-over-HTTP stack, service templates and shell helpers
+npm test                   # both
+```
+
+CI runs all of this on Ubuntu and macOS. On macOS it also checks that the scripts parse under
+`/bin/bash` 3.2 and that the rendered launchd plist passes `plutil -lint`.
+
+## Project docs
+
+[CHANGELOG.md](CHANGELOG.md) · [COMPLETENESS.md](COMPLETENESS.md) · [CLAUDE.md](CLAUDE.md)
+
+Related: [opencode-kit](https://github.com/MaranathaTech/opencode-kit), the mtcode kit this
+switchboard can route coding work to.
+
+## License
+
+[MIT](LICENSE)

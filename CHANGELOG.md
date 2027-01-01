@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [1.0.0] - 2027-01-01
+
+### Added
+- MCP server for Meta Muse over stateless Streamable HTTP with a bearer token. Its tools:
+  `switchboard_providers`, `set_routing`, `ask`, `delegate`, `fanout`, `get_task`, `cancel_task`,
+  `list_tasks`, `list_projects`, `get_instructions`, `check_update`, `update_switchboard`,
+  `list_memories` and `read_memory`.
+- Providers driven through their official CLIs and the user's own sign-ins, with API-key variables
+  stripped from every child process:
+  - free: Antigravity, opencode Zen free models, OpenRouter `:free` models (through the mtcode kit),
+    GitHub Copilot, Grok Build
+  - subscription: Claude Code, Codex, Gemini CLI (Code Assist), Qwen Code, and the mtcode kit (pay
+    per token, its own keys, always headless)
+  - local: Ollama
+- Isolation from the user's own tools: Claude Code runs with `--strict-mcp-config`, opencode with an
+  empty private config. mtcode keeps its MCP servers readable, but its headless mode refuses
+  approval prompts, pushes and GitHub CLI writes.
+- Routing:
+  - `best_fit` (default) or `free_first`, switchable from Muse with `set_routing` or per call
+  - per-task provider priority lists (`task_priority`)
+  - 0–10 fit scores per task tag, per provider and per model: a model's size shifts its scores, and
+    `modelQuality` globs set exact ones
+  - failover on rate limits, sign-in, missing binaries, unsupported models and hung lanes, using
+    reset times parsed from CLI output
+- Quota ledger with rolling minute, hour, day and 30-day windows and cooldowns, persisted across
+  restarts. Model discovery for opencode, OpenRouter and Ollama.
+- Modes: `ask` (no tools, empty scratch directory), read-only `agent`, and `write`, allowed for
+  every provider or a listed few with `SWITCHBOARD_ALLOW_WRITE`. Work is confined to `ALLOWED_ROOTS`.
+- Async tasks with long-poll waits for long delegations.
+- Served instructions: `get_instructions` returns the brief in `docs/muse-instructions.md`, so Muse
+  picks up changes without re-pasting. The pasted prompt is a short bootstrap.
+- Self-update: `check_update` reports the version and upstream changes. With the user's yes,
+  `update_switchboard` backs up, updates, tests and restarts; on failure it rolls back and files a
+  sanitized GitHub issue (`SWITCHBOARD_BUG_REPORTS`, `SWITCHBOARD_SELF_UPDATE`).
+- Memory sharing, opt-in with `SWITCHBOARD_MEMORIES`: Muse can search and read what Claude Code,
+  Codex, Gemini, Qwen, Copilot, the mtcode kit and project `CLAUDE.md`/`AGENTS.md` files remember.
+  Secrets are redacted and symlinks never followed.
+- One log line per request, with the caller's tailnet login; tokens and prompts are never logged.
+- CLI: `serve`, `doctor`, `probe`, `login` (walks through signing in to each signed-out provider)
+  and `token`.
+- Linux (systemd user unit) and macOS (launchd agent under `caffeinate -s`) installs.
+  `scripts/setup.sh` does everything in one command: build and tests, CLI installs, sign-ins,
+  service, memory opt-in and publishing. Publishing is tailnet-only with Tailscale Serve by
+  default; `--funnel` publishes on the internet.
+- CI on Ubuntu and macOS. MIT license.

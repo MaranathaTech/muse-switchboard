@@ -1,0 +1,15 @@
+# Installed by scripts/install-service.sh, which fills in the placeholders.
+[Unit]
+Description=muse-switchboard MCP hub (Meta Muse -> local AI CLIs)
+After=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/muse-switchboard/env
+ExecStart=@NODE@ @APP_DIR@/dist/cli.js serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

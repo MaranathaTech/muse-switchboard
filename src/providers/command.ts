@@ -1,0 +1,148 @@
+import { spawn } from "node:child_process";
+import { parseOutput } from "./parsers.js";
+import { classifyFailure, parseRetryAfterMs, type FailureKind } from "./signals.js";
+import type { Mode, ProviderSpec } from "./types.js";
+
+export interface Invocation {
+  spec: ProviderSpec;
+  mode: Mode;
+  prompt: string;
+  model?: string;
+  sessionId?: string;
+}
+
+export interface Command {
+  bin: string;
+  args: string[];
+  stdin?: string;
+}
+
+/** Longest single argv string Linux accepts (MAX_ARG_STRLEN) minus headroom. */
+export const MAX_ARG_PROMPT_CHARS = 120_000;
+
+const fill = (template: string[], key: string, value: string) => template.map((t) => t.replaceAll(`{${key}}`, value));
+
+export function buildCommand(inv: Invocation): Command {
+  const { spec } = inv;
+  const template = spec.modes[inv.mode];
+  if (!template) throw new Error(`${spec.id} does not support ${inv.mode} mode`);
+  if (inv.sessionId && !spec.resumeArgs) throw new Error(`${spec.id} does not support session resume`);
+  if (spec.promptVia === "arg" && inv.prompt.length > MAX_ARG_PROMPT_CHARS) {
+    throw new Error(`${spec.id} takes the prompt as an argument; prompt exceeds ${MAX_ARG_PROMPT_CHARS} characters`);
+  }
+
+  // The prompt is substituted last and only into whole tokens, so its text is never re-scanned for placeholders.
+  const args = [...spec.baseArgs];
+  args.push(...template.map((t) => (t === "{prompt}" ? "\u0000PROMPT" : t)));
+  if (inv.model && spec.modelArgs) args.push(...fill(spec.modelArgs, "model", inv.model));
+  if (inv.sessionId && spec.resumeArgs) args.push(...fill(spec.resumeArgs, "session", inv.sessionId));
+
+  return {
+    bin: spec.bin,
+    args: args.map((a) => (a === "\u0000PROMPT" ? inv.prompt : a)),
+    stdin: spec.promptVia === "stdin" ? inv.prompt : undefined,
+  };
+}
+
+const SECRET_ENV = /(^|_)API_?KEY$|^ANTHROPIC_AUTH_TOKEN$|^SWITCHBOARD_/i;
+
+/** Environment for provider CLIs: API keys are removed so every CLI falls back to its signed-in account. */
+export function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(env)) if (v !== undefined && !SECRET_ENV.test(k)) out[k] = v;
+  out.NO_COLOR = "1";
+  return out;
+}
+
+export interface ProcessResult {
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  spawnError?: string;
+  aborted?: string;
+}
+
+const MAX_STDOUT_CHARS = 10 * 1024 * 1024;
+const MAX_STDERR_CHARS = 32 * 1024;
+const KILL_GRACE_MS = 5_000;
+
+export function runProcess(
+  cmd: Command,
+  opts: { cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal },
+): Promise<ProcessResult> {
+  return new Promise((resolve) => {
+    const child = spawn(cmd.bin, cmd.args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let killTimer: NodeJS.Timeout | undefined;
+
+    const onAbort = () => {
+      child.kill("SIGTERM");
+      killTimer = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
+      killTimer.unref();
+    };
+    if (opts.signal.aborted) onAbort();
+    else opts.signal.addEventListener("abort", onAbort, { once: true });
+
+    child.stdout.setEncoding("utf8").on("data", (d: string) => {
+      if (stdout.length < MAX_STDOUT_CHARS) stdout += d;
+    });
+    child.stderr.setEncoding("utf8").on("data", (d: string) => {
+      stderr = (stderr + d).slice(-MAX_STDERR_CHARS);
+    });
+    child.on("error", (err) => {
+      opts.signal.removeEventListener("abort", onAbort);
+      resolve({ exitCode: null, stdout, stderr, spawnError: err.message });
+    });
+    child.on("close", (code) => {
+      opts.signal.removeEventListener("abort", onAbort);
+      if (killTimer) clearTimeout(killTimer);
+      resolve({
+        exitCode: code,
+        stdout,
+        stderr,
+        aborted: opts.signal.aborted ? String(opts.signal.reason ?? "aborted") : undefined,
+      });
+    });
+
+    child.stdin.on("error", () => {});
+    child.stdin.end(cmd.stdin ?? "");
+  });
+}
+
+export type AttemptFailure = FailureKind | "unavailable" | "aborted" | "timeout";
+
+export interface AttemptResult {
+  ok: boolean;
+  text?: string;
+  sessionId?: string;
+  costUsd?: number;
+  failure?: AttemptFailure;
+  error?: string;
+  retryAfterMs?: number;
+}
+
+function tail(text: string, chars = 1500): string {
+  const t = text.trim();
+  return t.length > chars ? `…${t.slice(-chars)}` : t;
+}
+
+/** Turn a finished CLI process into an attempt result, classifying failures so the router can fail over. */
+export function interpretProcess(spec: ProviderSpec, proc: ProcessResult): AttemptResult {
+  if (proc.spawnError) return { ok: false, failure: "unavailable", error: `could not start ${spec.bin}: ${proc.spawnError}` };
+  if (proc.aborted) return { ok: false, failure: "aborted", error: proc.aborted };
+
+  const parsed = parseOutput(spec.parser, proc.stdout);
+  if (proc.exitCode === 0 && !parsed.error) {
+    return { ok: true, text: parsed.text, sessionId: parsed.sessionId, costUsd: parsed.costUsd };
+  }
+  const combined = `${parsed.error ?? ""}\n${proc.stderr}\n${proc.stdout.slice(-4000)}`;
+  const failure = classifyFailure(combined);
+  return {
+    ok: false,
+    failure,
+    sessionId: parsed.sessionId,
+    retryAfterMs: failure === "quota" ? parseRetryAfterMs(combined) : undefined,
+    error: `${spec.id} exited with code ${proc.exitCode}: ${tail(parsed.error && !proc.stderr.trim() ? parsed.error : proc.stderr || parsed.error || proc.stdout) || "no output"}`,
+  };
+}

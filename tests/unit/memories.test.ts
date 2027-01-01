@@ -1,0 +1,96 @@
+import { mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import { MemoryIndex } from "../../src/memories/memories.js";
+
+let home: string;
+let root: string;
+
+async function put(file: string, text: string) {
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, text);
+}
+
+beforeAll(async () => {
+  const base = await realpath(await mkdtemp(path.join(os.tmpdir(), "sb-mem-")));
+  home = path.join(base, "home");
+  root = path.join(base, "work");
+  await put(path.join(home, ".claude/CLAUDE.md"), "# Global rules\nWrite in US English.\n");
+  await put(
+    path.join(home, ".claude/projects/-work-shop/memory/deploy.md"),
+    "---\nname: deploy-target\ndescription: Shop deploys to Railway from main\n---\nDeploy the shop to Railway. Key: sk-proj-AbCdEfGhIjKlMnOpQrStUvWx1234\n",
+  );
+  await put(path.join(home, ".claude/projects/-work-shop/memory/MEMORY.md"), "- [Deploy](deploy.md)\n");
+  await put(path.join(home, ".codex/AGENTS.md"), "Prefer small commits.\n");
+  await put(path.join(home, ".gemini/GEMINI.md"), "## Gemini Added Memories\n- likes dark mode\n");
+  await put(path.join(home, ".local/share/mtcode/memory/-work-shop/testing.md"), "---\nname: testing\n---\nRun bun test before pushing.\n");
+  await put(path.join(root, "shop/CLAUDE.md"), "# Shop\nNext.js storefront.\n");
+  await put(path.join(root, "shop/AGENTS.md"), "Use pnpm.\n");
+  await put(path.join(home, ".ssh/id_ed25519"), "-----BEGIN OPENSSH PRIVATE KEY-----\nsecret\n-----END OPENSSH PRIVATE KEY-----\n");
+  await mkdir(path.join(root, "evil"), { recursive: true });
+  await symlink(path.join(home, ".ssh/id_ed25519"), path.join(root, "evil/CLAUDE.md"));
+});
+
+const index = (sources: "all" | string[] = "all") => new MemoryIndex({ home, roots: [root], sources });
+
+describe("MemoryIndex", () => {
+  it("finds each tool's memories with titles, projects and home-relative paths", async () => {
+    const { memories } = await index().list({});
+    const byId = Object.fromEntries(memories.map((m) => [m.id, m]));
+    expect(Object.keys(byId).sort()).toEqual([
+      "claude:CLAUDE.md",
+      "claude:projects/-work-shop/memory/MEMORY.md",
+      "claude:projects/-work-shop/memory/deploy.md",
+      "codex:AGENTS.md",
+      "gemini:GEMINI.md",
+      "mtcode:-work-shop/testing.md",
+      "projects:shop/AGENTS.md",
+      "projects:shop/CLAUDE.md",
+    ]);
+    expect(byId["claude:projects/-work-shop/memory/deploy.md"]).toMatchObject({
+      source: "claude",
+      title: "deploy-target",
+      description: "Shop deploys to Railway from main",
+      project: "-work-shop",
+      path: "~/.claude/projects/-work-shop/memory/deploy.md",
+    });
+    expect(byId["claude:CLAUDE.md"].title).toBe("Global rules");
+    expect(byId["codex:AGENTS.md"].title).toBe("AGENTS.md");
+  });
+
+  it("never follows a symlink, so a repo cannot point its CLAUDE.md at a key file", async () => {
+    const { memories } = await index().list({});
+    expect(memories.some((m) => m.id.startsWith("projects:evil"))).toBe(false);
+  });
+
+  it("only includes the enabled sources", async () => {
+    const { memories } = await index(["codex", "projects"]).list({});
+    expect(new Set(memories.map((m) => m.source))).toEqual(new Set(["codex", "projects"]));
+    await expect(index(["codex"]).read("claude:CLAUDE.md")).rejects.toThrow(/not found/);
+  });
+
+  it("searches by every word of the query and returns a redacted snippet", async () => {
+    const { memories } = await index().list({ query: "railway deploy" });
+    expect(memories.map((m) => m.id)).toEqual(["claude:projects/-work-shop/memory/deploy.md"]);
+    expect(memories[0].snippet).toMatch(/Railway/);
+    expect(memories[0].snippet).not.toContain("sk-proj");
+    expect((await index().list({ query: "pnpm", source: "projects" })).memories.map((m) => m.id)).toEqual(["projects:shop/AGENTS.md"]);
+  });
+
+  it("reads one memory by id with secrets redacted, and refuses ids it did not list", async () => {
+    const m = await index().read("claude:projects/-work-shop/memory/deploy.md");
+    expect(m.content).toContain("Deploy the shop to Railway");
+    expect(m.content).not.toContain("sk-proj");
+    await expect(index().read("claude:../.ssh/id_ed25519")).rejects.toThrow(/not found/);
+    await expect(index().read("projects:evil/CLAUDE.md")).rejects.toThrow(/not found/);
+  });
+
+  it("pages through the list with limit and offset", async () => {
+    const all = (await index().list({})).memories.map((m) => m.id);
+    const first = await index().list({ limit: 3 });
+    const rest = await index().list({ limit: 100, offset: 3 });
+    expect(first.total).toBe(all.length);
+    expect([...first.memories, ...rest.memories].map((m) => m.id)).toEqual(all);
+  });
+});

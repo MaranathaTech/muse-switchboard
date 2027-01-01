@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# One-command setup for muse-switchboard on Linux or macOS.
+#
+#   scripts/setup.sh                 interactive; asks before vendor installers, sudo and publishing
+#   scripts/setup.sh --yes           accept every default without asking
+#   scripts/setup.sh --roots=DIR[,DIR] --allow-write --memories=all|SOURCE[,SOURCE] --funnel|--no-publish
+#   (publishes on your tailnet only unless --funnel is given)
+#
+# Safe to re-run: every step checks what is already done.
+set -euo pipefail
+
+APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=lib.sh
+. "$APP_DIR/scripts/lib.sh"
+cd "$APP_DIR"
+
+YES=0
+PUBLISH=tailnet
+ROOTS=""
+WRITE=""
+MEMORIES=""
+for arg in "$@"; do
+  case "$arg" in
+    --yes | -y) YES=1 ;;
+    --funnel) PUBLISH=funnel ;;
+    --no-publish) PUBLISH=none ;;
+    --roots=*) ROOTS="${arg#--roots=}" ;;
+    --allow-write) WRITE=1 ;;
+    --memories=*) MEMORIES="${arg#--memories=}" ;;
+    -h | --help) sed -n '2,10p' "$0"; exit 0 ;;
+    *) echo "Unknown option: $arg (see --help)" >&2; exit 2 ;;
+  esac
+done
+
+INTERACTIVE=0
+if [[ $YES == 0 && -t 0 ]]; then INTERACTIVE=1; fi
+
+# ask "Question" y|n  -> returns 0 for yes. Non-interactive runs take the default.
+ask() {
+  local default="$2" hint reply
+  if [[ "$default" == y ]]; then hint="[Y/n]"; else hint="[y/N]"; fi
+  if [[ $INTERACTIVE == 0 ]]; then
+    [[ "$default" == y ]]
+    return
+  fi
+  read -r -p "$1 $hint " reply || reply=""
+  reply="$(printf '%s' "${reply:-$default}" | tr '[:upper:]' '[:lower:]')"
+  [[ "$reply" == y* ]]
+}
+
+step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
+
+step "1/7 Checking prerequisites"
+OS="$(os_name)"
+if [[ "$OS" == unsupported ]]; then echo "Only Linux and macOS are supported." >&2; exit 1; fi
+command -v node >/dev/null 2>&1 || { echo "Node.js 22+ is required: https://nodejs.org" >&2; exit 1; }
+node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)' ||
+  { echo "Node.js 22+ is required (found $(node --version))." >&2; exit 1; }
+command -v curl >/dev/null 2>&1 || { echo "curl is required." >&2; exit 1; }
+if TS="$(tailscale_bin 2>/dev/null)"; then
+  echo "Tailscale: $TS"
+else
+  TS=""
+  echo "Tailscale not found. Install it from https://tailscale.com/download to publish the switchboard to Muse."
+fi
+echo "OS: $OS, Node $(node --version)"
+
+step "2/7 Building and testing"
+npm ci --no-audit --no-fund
+npm run build
+npm test
+
+step "3/7 AI command-line tools"
+SKIP_VENDOR_HINTS=1 scripts/install-clis.sh
+# fd 3 carries the tool list so prompts inside the loop still read from the terminal.
+while IFS='|' read -r bin label cmd <&3; do
+  command -v "$bin" >/dev/null 2>&1 && { echo "  $bin: installed"; continue; }
+  if [[ -z "$cmd" ]]; then
+    echo "  $bin ($label): install it from the vendor's website"
+    continue
+  fi
+  # Vendor scripts run as you; default to yes only when the user asked for --yes.
+  if ask "  Install $label?  ($cmd)" "$([[ $YES == 1 ]] && echo y || echo n)"; then
+    bash -c "$cmd" </dev/null || echo "  $bin install failed; continuing"
+  fi
+done 3< <(vendor_tools)
+# Vendor installers usually put binaries in ~/.local/bin.
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
+
+step "4/7 Signing in"
+if [[ $INTERACTIVE == 1 ]]; then
+  node dist/cli.js login || true
+else
+  node dist/cli.js login </dev/null || echo "Some providers need a sign-in; run: node dist/cli.js login"
+fi
+
+step "5/7 Background service"
+if [[ -z "$ROOTS" ]]; then
+  ROOTS="$(env_value ALLOWED_ROOTS)"
+  ROOTS="${ROOTS:-$HOME}"
+  if [[ $INTERACTIVE == 1 ]]; then
+    read -r -p "Folders Muse may work in (comma-separated) [$ROOTS] " reply || reply=""
+    ROOTS="${reply:-$ROOTS}"
+  fi
+fi
+if [[ -z "$WRITE" ]]; then
+  WRITE="$(env_value SWITCHBOARD_ALLOW_WRITE)"
+  if [[ -z "$WRITE" || $INTERACTIVE == 1 ]]; then
+    if ask "Allow delegated agents to edit files in those folders?" "$([[ "$WRITE" == 1 ]] && echo y || echo n)"; then
+      WRITE=1
+    else
+      WRITE=0
+    fi
+  fi
+fi
+if [[ -z "$MEMORIES" ]]; then
+  MEMORIES="$(env_value SWITCHBOARD_MEMORIES)"
+  if [[ -z "$MEMORIES" || $INTERACTIVE == 1 ]]; then
+    echo "Muse can read what your other AI tools remember (Claude Code, Codex, Gemini, Qwen, Copilot,"
+    echo "mtcode memories and your projects' CLAUDE.md/AGENTS.md), with secrets redacted. It runs on"
+    echo "Meta's servers, so those memories would leave this machine."
+    if ask "Share those memories with Muse?" "$([[ -n "$MEMORIES" && "$MEMORIES" != 0 ]] && echo y || echo n)"; then
+      [[ -n "$MEMORIES" && "$MEMORIES" != 0 ]] || MEMORIES=all
+    else
+      MEMORIES=0
+    fi
+  fi
+fi
+export ALLOWED_ROOTS="$ROOTS" SWITCHBOARD_ALLOW_WRITE="$WRITE" SWITCHBOARD_MEMORIES="$MEMORIES"
+if [[ -f "$ENV_FILE" ]]; then
+  set_env_value ALLOWED_ROOTS "$ROOTS"
+  set_env_value SWITCHBOARD_ALLOW_WRITE "$WRITE"
+  set_env_value SWITCHBOARD_MEMORIES "$MEMORIES"
+fi
+SKIP_BUILD=1 scripts/install-service.sh
+
+if [[ "$OS" == linux && "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != yes ]]; then
+  if ask "Keep the service running while you are logged out? (runs: sudo loginctl enable-linger $USER)" y; then
+    sudo loginctl enable-linger "$USER" || echo "Could not enable lingering; the service stops when you log out."
+  fi
+fi
+
+URL=""
+step "6/7 Publishing with Tailscale"
+if [[ -z "$TS" ]]; then
+  echo "Skipped: Tailscale is not installed."
+elif [[ $PUBLISH == none ]]; then
+  echo "Skipped (--no-publish)."
+elif ask "Publish the switchboard on $([[ $PUBLISH == funnel ]] && echo "the public internet" || echo "your tailnet") for Muse (token-protected)?" y; then
+  if scripts/publish.sh "--$PUBLISH"; then
+    DNS="$("$TS" status --json | node -e '
+      let s = "";
+      process.stdin.on("data", (d) => (s += d)).on("end", () => console.log(JSON.parse(s).Self.DNSName.replace(/\.$/, "")));
+    ')"
+    URL="https://$DNS/mcp"
+  else
+    echo "Publishing failed. If Tailscale printed an approval link, open it, then re-run scripts/publish.sh --$PUBLISH."
+  fi
+fi
+
+step "7/7 Final check"
+node dist/cli.js probe || true
+
+echo
+echo "Setup complete."
+echo "Connect Muse: in a Muse chat, ask it to"
+echo "  \"Create a custom connector for the MCP server at ${URL:-https://<machine>.<tailnet>.ts.net/mcp} using"
+echo "   Streamable HTTP with bearer token authentication, ask me for the token through the secure"
+echo "   credential prompt, then list its tools.\""
+echo "Then paste the short prompt in docs/muse-orchestrator-prompt.md into Muse as a saved instruction;"
+echo "it tells Muse to fetch the full, self-updating brief from the switchboard."
+echo "The token is SWITCHBOARD_TOKEN in $ENV_FILE. Only enter it in Muse's secure credential prompt."
+
+CLIP=""
+if command -v pbcopy >/dev/null 2>&1; then CLIP="pbcopy"
+elif command -v wl-copy >/dev/null 2>&1; then CLIP="wl-copy"
+elif command -v xclip >/dev/null 2>&1; then CLIP="xclip -selection clipboard"
+fi
+if [[ -n "$CLIP" && $INTERACTIVE == 1 ]] && ask "Copy the token to your clipboard now?" y; then
+  env_value SWITCHBOARD_TOKEN | tr -d '\n' | $CLIP && echo "Token copied."
+fi

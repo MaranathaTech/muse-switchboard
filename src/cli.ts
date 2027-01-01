@@ -1,0 +1,216 @@
+#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import os from "node:os";
+import { createInterface } from "node:readline/promises";
+import { buildApp, createCliInvoker } from "./app.js";
+import { defaultStateDir, loadConfig, loadProviderConfig } from "./config.js";
+import { createHttpServer } from "./mcp/httpServer.js";
+import { Catalog, type Lane } from "./providers/catalog.js";
+import { childEnv, type AttemptResult } from "./providers/command.js";
+import { log } from "./shared/logger.js";
+import { tailscaleCli } from "./shared/tailscale.js";
+import { VERSION } from "./shared/version.js";
+
+const CATALOG_REFRESH_MS = 30 * 60_000;
+const PROBE_TIMEOUT_MS = 120_000;
+const out = (line = ""): void => void process.stdout.write(line + "\n");
+
+async function serve(): Promise<void> {
+  const config = await loadConfig();
+  const app = await buildApp(config);
+  const server = createHttpServer(app.switchboard, { token: config.token, maxPromptChars: config.maxPromptChars });
+  const refresh = setInterval(() => {
+    app.catalog.refresh().catch((err) => log.error("catalog refresh failed", { error: String(err) }));
+  }, CATALOG_REFRESH_MS);
+  refresh.unref();
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(config.port, config.host, resolve);
+  });
+  const ready = app.catalog.statuses().filter((s) => s.installed).map((s) => `${s.id}(${s.models.length || 1})`);
+  log.info("muse-switchboard listening", {
+    version: VERSION,
+    url: `http://${config.host}:${config.port}/mcp`,
+    providers: ready,
+    roots: config.roots,
+    writeProviders: config.writeProviders,
+  });
+
+  let stopping = false;
+  const stop = async (signal: string) => {
+    if (stopping) return;
+    stopping = true;
+    log.info("shutting down", { signal });
+    server.close();
+    app.switchboard.tasks.cancelAll();
+    await app.ledger.flush().catch((err) => log.error("final ledger flush failed", { error: String(err) }));
+    process.exit(0);
+  };
+  process.on("SIGTERM", () => void stop("SIGTERM"));
+  process.on("SIGINT", () => void stop("SIGINT"));
+}
+
+const KEY_VARS = /(^|_)API_?KEY$|^ANTHROPIC_AUTH_TOKEN$/i;
+
+async function doctor(): Promise<void> {
+  const { providers } = await loadProviderConfig();
+  const catalog = new Catalog(providers);
+  await catalog.refresh();
+  out(`muse-switchboard ${VERSION} on ${os.hostname()}\n`);
+  for (const s of catalog.statuses()) {
+    const mark = !s.enabled ? "off " : s.installed ? " ok " : " -- ";
+    const models = s.models.length ? ` models: ${s.models.length}` : "";
+    out(`[${mark}] ${s.id.padEnd(9)} ${s.tier.padEnd(12)} ${s.label}${models}`);
+    if (s.enabled && !s.installed) out(`         install: ${s.install}`);
+    const loginArgs = catalog.spec(s.id)?.loginArgs;
+    if (s.enabled && s.installed && loginArgs) out(`         sign in: ${[catalog.spec(s.id)!.bin, ...loginArgs].join(" ")}   -> ${s.login}`);
+    else if (s.enabled && s.installed) out(`         ${s.login}`);
+    if (s.discoveryError) out(`         model discovery failed: ${s.discoveryError}`);
+  }
+  const keys = Object.keys(process.env).filter((k) => KEY_VARS.test(k));
+  if (keys.length) out(`\nAPI key variables in your environment are stripped from provider CLIs: ${keys.join(", ")}`);
+
+  out("\nTailscale publishing (serve/funnel):");
+  try {
+    out((await tailscaleCli(["serve", "status"])).trim() || "  (nothing published)");
+  } catch (err) {
+    out(`  unavailable: ${(err as Error).message.split("\n")[0]}`);
+  }
+  out("\nRun `muse-switchboard probe` to send a one-word test prompt to each installed provider.");
+}
+
+interface ProbeResult {
+  lane: Lane;
+  result: AttemptResult;
+  seconds: string;
+}
+
+/** Models that fail for model-specific reasons are skipped until one answers, so a provider is judged on its best lane. */
+const MODEL_SPECIFIC: ReadonlySet<string> = new Set(["unsupported", "timeout", "aborted", "error"]);
+const MAX_LANES_PER_PROBE = 3;
+
+/** Send a tiny prompt through every installed provider to prove its sign-in works. Uses one request of quota per try. */
+async function probeProviders(only: string[]): Promise<{ results: ProbeResult[]; catalog: Catalog }> {
+  const { providers } = await loadProviderConfig();
+  const catalog = new Catalog(providers);
+  await catalog.refresh();
+  const byProvider = new Map<string, Lane[]>();
+  for (const lane of catalog.lanes()) {
+    if (only.length && !only.includes(lane.provider.id)) continue;
+    byProvider.set(lane.provider.id, [...(byProvider.get(lane.provider.id) ?? []), lane]);
+  }
+  const invoke = createCliInvoker(process.env.SWITCHBOARD_STATE_DIR || defaultStateDir());
+  const results = await Promise.all(
+    [...byProvider.values()].map(async (lanes): Promise<ProbeResult> => {
+      let last!: ProbeResult;
+      for (const lane of lanes.slice(0, MAX_LANES_PER_PROBE)) {
+        const started = Date.now();
+        const result = await invoke(
+          lane,
+          { mode: "ask", prompt: "Reply with exactly the word PONG and nothing else.", cwd: os.tmpdir() },
+          AbortSignal.timeout(PROBE_TIMEOUT_MS),
+        );
+        last = { lane, result, seconds: ((Date.now() - started) / 1000).toFixed(1) };
+        if (result.ok || !MODEL_SPECIFIC.has(result.failure ?? "error") || lanes.length === 1) break;
+      }
+      return last;
+    }),
+  );
+  return { results, catalog };
+}
+
+function printProbe({ lane, result, seconds }: ProbeResult): void {
+  const detail = result.ok
+    ? (result.text ?? "").slice(0, 60).replace(/\s+/g, " ")
+    : `${result.failure}: ${result.error?.slice(0, 300)}`;
+  out(`${result.ok ? "PASS" : "FAIL"} ${lane.key.padEnd(40)} ${seconds}s  ${detail}`);
+}
+
+async function probe(only: string[]): Promise<void> {
+  const { results } = await probeProviders(only);
+  if (!results.length) out("No installed providers to probe.");
+  results.forEach(printProbe);
+  if (results.some((r) => !r.result.ok)) process.exitCode = 1;
+}
+
+function runAttached(bin: string, args: string[]): Promise<number | null> {
+  return new Promise((resolve) => {
+    const child = spawn(bin, args, { stdio: "inherit", env: childEnv(process.env) });
+    child.on("error", () => resolve(null));
+    child.on("close", resolve);
+  });
+}
+
+/** Probe every provider and walk the user through signing in to each one that reports it is signed out. */
+async function login(only: string[]): Promise<void> {
+  const { results } = await probeProviders(only);
+  results.forEach(printProbe);
+  const signedOut = results.filter((r) => !r.result.ok && r.result.failure === "auth" && r.lane.provider.loginArgs);
+  if (!signedOut.length) {
+    out("\nNo provider needs signing in.");
+    return;
+  }
+  if (!process.stdin.isTTY) {
+    out("\nSign in to these from a terminal (run `muse-switchboard login` interactively):");
+    for (const { lane } of signedOut) out(`  ${lane.provider.bin} ${lane.provider.loginArgs!.join(" ")}   ${lane.provider.login}`);
+    process.exitCode = 1;
+    return;
+  }
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const answers: ProbeResult[] = [];
+  for (const r of signedOut) {
+    const p = r.lane.provider;
+    const reply = (await rl.question(`\nSign in to ${p.label} now? [Y/n] `)).trim().toLowerCase();
+    if (reply.startsWith("n")) continue;
+    rl.pause();
+    out(`Starting ${p.bin} ${p.loginArgs!.join(" ")}. ${p.login}`);
+    await runAttached(r.lane.provider.bin, p.loginArgs!);
+    rl.resume();
+    answers.push(r);
+  }
+  rl.close();
+  if (!answers.length) return;
+  out("\nRe-testing:");
+  const { results: after } = await probeProviders(answers.map((r) => r.lane.provider.id));
+  after.forEach(printProbe);
+}
+
+async function main(): Promise<void> {
+  process.stdout.on("error", (err: NodeJS.ErrnoException) => {
+    if (err.code === "EPIPE") process.exit(0);
+    throw err;
+  });
+  const [cmd, ...rest] = process.argv.slice(2);
+  switch (cmd) {
+    case "serve":
+      return serve();
+    case "doctor":
+      return doctor();
+    case "probe":
+      return probe(rest);
+    case "login":
+      return login(rest);
+    case "token":
+      return out(randomBytes(32).toString("hex"));
+    case "--version":
+    case "-v":
+      return out(VERSION);
+    default:
+      out(`muse-switchboard ${VERSION}
+
+Usage:
+  muse-switchboard serve            start the MCP server (configure with env vars, see README)
+  muse-switchboard doctor           show which AI CLIs are installed and how to sign in
+  muse-switchboard probe [ids...]   send a test prompt to each installed provider
+  muse-switchboard login [ids...]   sign in to every provider that reports it is signed out
+  muse-switchboard token            print a new random SWITCHBOARD_TOKEN`);
+      if (cmd && cmd !== "help" && cmd !== "--help") process.exitCode = 2;
+  }
+}
+
+main().catch((err) => {
+  log.error("fatal", { error: err instanceof Error ? err.message : String(err) });
+  process.exit(1);
+});

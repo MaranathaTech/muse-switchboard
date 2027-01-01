@@ -1,0 +1,244 @@
+import type { Ledger } from "../ledger/ledger.js";
+import { log } from "../shared/logger.js";
+import { laneFor, type Lane } from "../providers/catalog.js";
+import type { AttemptFailure, AttemptResult } from "../providers/command.js";
+import type { Mode, Tier } from "../providers/types.js";
+import { laneQuality } from "./quality.js";
+
+/** best_fit: strongest model for the task first, cheaper tier on ties. free_first: cheapest tier first, fit within a tier. */
+export type Strategy = "best_fit" | "free_first";
+export const STRATEGIES: readonly Strategy[] = ["best_fit", "free_first"];
+
+const NEUTRAL_FIT = 5;
+
+/** How well a provider suits the task: mean of its per-tag scores, falling back to its default score. */
+export function fitScore(quality: Record<string, number>, task: string[] | undefined): number {
+  const fallback = quality.default ?? NEUTRAL_FIT;
+  if (!task?.length) return fallback;
+  return task.reduce((sum, tag) => sum + (quality[tag] ?? fallback), 0) / task.length;
+}
+
+export interface RouteRequest {
+  mode: Mode;
+  prompt: string;
+  cwd: string;
+  provider?: string;
+  model?: string;
+  /** Task tags used to score fit, e.g. ["code"] or ["research", "long-context"]. */
+  task?: string[];
+  /** Overrides the switchboard's current default strategy for this request. */
+  strategy?: Strategy;
+  exclude?: string[];
+  /** When set, only these providers may take the request. */
+  onlyProviders?: string[];
+  sessionId?: string;
+}
+
+export interface AttemptLog {
+  lane: string;
+  outcome: "ok" | AttemptFailure;
+  error?: string;
+}
+
+export interface RouteResult {
+  ok: boolean;
+  text?: string;
+  provider?: string;
+  model?: string;
+  sessionId?: string;
+  costUsd?: number;
+  durationMs: number;
+  attempts: AttemptLog[];
+  error?: string;
+}
+
+export type Invoke = (lane: Lane, req: RouteRequest, signal: AbortSignal) => Promise<AttemptResult>;
+
+export interface RouterOptions {
+  lanes: () => Lane[];
+  ledger: Ledger;
+  invoke: Invoke;
+  tierOrder: Tier[];
+  maxAttempts: number;
+  /** Current default strategy; a function so it can be changed at runtime. */
+  strategy: () => Strategy;
+  /** Per-task ordered provider lists (task tag -> provider ids) that rank ahead of everything else. */
+  taskPriority?: () => Record<string, string[]>;
+  /** Per-attempt limit so one hung lane cannot eat the whole task budget. Modes without a value have none. */
+  attemptTimeoutMs?: Partial<Record<Mode, number>>;
+  now?: () => number;
+}
+
+const AUTH_COOLDOWN_MS = 60 * 60_000;
+const UNAVAILABLE_COOLDOWN_MS = 10 * 60_000;
+const TIMEOUT_COOLDOWN_MS = 30 * 60_000;
+const UNSUPPORTED_COOLDOWN_MS = 24 * 60 * 60_000;
+const MAX_COOLDOWN_MS = 7 * 24 * 60 * 60_000;
+
+function formatMs(ms: number): string {
+  const min = Math.ceil(ms / 60_000);
+  return min >= 120 ? `${Math.round(min / 60)}h` : `${min}m`;
+}
+
+export class Router {
+  private readonly now: () => number;
+
+  constructor(private readonly opts: RouterOptions) {
+    this.now = opts.now ?? Date.now;
+  }
+
+  /** Why a lane cannot take a request right now, or undefined if it can. */
+  private blocked(lane: Lane): string | undefined {
+    const { ledger } = this.opts;
+    const cooling = Math.max(ledger.cooldownRemainingMs(lane.quotaKey), ledger.cooldownRemainingMs(lane.provider.id));
+    if (cooling > 0) return `cooling down for ${formatMs(cooling)}`;
+    const limit = ledger.limitHit(lane.quotaKey, lane.provider.limits);
+    return limit ? `${limit} limit reached` : undefined;
+  }
+
+  plan(req: RouteRequest): { lanes: Lane[]; skipped: { lane: string; reason: string }[] } {
+    const skipped: { lane: string; reason: string }[] = [];
+    const candidates: Lane[] = [];
+    for (let lane of this.opts.lanes()) {
+      const p = lane.provider;
+      if (!p.modes[req.mode]) continue;
+      if (req.provider && p.id !== req.provider) continue;
+      if (req.exclude?.includes(p.id)) continue;
+      if (req.onlyProviders && !req.onlyProviders.includes(p.id)) continue;
+      if (req.sessionId && !p.resumeArgs) continue;
+      if (req.model) {
+        if (lane.model && lane.model !== req.model) continue;
+        if (!lane.model) lane = laneFor(p, req.model);
+      }
+      const reason = this.blocked(lane);
+      if (reason) skipped.push({ lane: lane.key, reason });
+      else candidates.push(lane);
+    }
+
+    const tierRank = (l: Lane) => {
+      const i = this.opts.tierOrder.indexOf(l.provider.tier);
+      return i === -1 ? this.opts.tierOrder.length : i;
+    };
+    const fit = (l: Lane) => fitScore(laneQuality(l.provider, l.model), req.task);
+    const tp = this.opts.taskPriority?.() ?? {};
+    const listed = (req.task ?? []).map((t) => tp[t]).find((l) => l?.length);
+    const listRank = (l: Lane) => {
+      if (!listed) return 0;
+      const i = listed.indexOf(l.provider.id);
+      return i === -1 ? listed.length : i;
+    };
+    const healthPenalty = (l: Lane) => (this.opts.ledger.lastFailed(l.key) ? 1 : 0);
+    const byTier = (x: Lane, y: Lane) => tierRank(x) - tierRank(y);
+    const byFit = (x: Lane, y: Lane) => fit(y) - fit(x);
+    const [first, second] = (req.strategy ?? this.opts.strategy()) === "best_fit" ? [byFit, byTier] : [byTier, byFit];
+    candidates.sort(
+      (x, y) =>
+        listRank(x) - listRank(y) ||
+        first(x, y) ||
+        second(x, y) ||
+        x.provider.priority - y.provider.priority ||
+        healthPenalty(x) - healthPenalty(y) ||
+        this.opts.ledger.lastUsedAt(x.key) - this.opts.ledger.lastUsedAt(y.key),
+    );
+    return { lanes: candidates, skipped };
+  }
+
+  async run(req: RouteRequest, signal: AbortSignal): Promise<RouteResult> {
+    const started = this.now();
+    const { ledger, maxAttempts } = this.opts;
+    const { lanes, skipped } = this.plan(req);
+    const attempts: AttemptLog[] = [];
+    const done = (r: Omit<RouteResult, "durationMs" | "attempts">): RouteResult => ({
+      ...r,
+      durationMs: this.now() - started,
+      attempts,
+    });
+
+    if (lanes.length === 0) {
+      const why = skipped.map((s) => `${s.lane}: ${s.reason}`).join("; ");
+      return done({ ok: false, error: `No provider is available for ${req.mode} mode${why ? ` (${why})` : ""}` });
+    }
+
+    let last: AttemptResult | undefined;
+    for (const lane of lanes) {
+      if (attempts.length >= maxAttempts) break;
+      // An earlier failure in this run may have cooled down a bucket this lane shares.
+      if (this.blocked(lane)) continue;
+
+      ledger.recordStart(lane.key);
+      if (lane.quotaKey !== lane.key) ledger.recordStart(lane.quotaKey);
+      const result = await this.attempt(lane, req, signal);
+      last = result;
+
+      if (result.ok) {
+        ledger.recordSuccess(lane.key);
+        attempts.push({ lane: lane.key, outcome: "ok" });
+        return done({
+          ok: true,
+          text: result.text,
+          provider: lane.provider.id,
+          model: lane.model,
+          sessionId: result.sessionId,
+          costUsd: result.costUsd,
+        });
+      }
+
+      const failure = result.failure ?? "error";
+      attempts.push({ lane: lane.key, outcome: failure, error: result.error });
+      log.warn("provider attempt failed", { lane: lane.key, failure, error: result.error?.slice(0, 300) });
+      this.penalize(lane, failure, result);
+
+      if (failure === "aborted") break;
+      if (failure === "error" && req.mode !== "ask") break;
+      if (signal.aborted) break;
+    }
+
+    if (last?.failure === "aborted" || (last && last.failure === "error" && req.mode !== "ask")) {
+      return done({ ok: false, error: last.error, sessionId: last.sessionId });
+    }
+    return done({
+      ok: false,
+      error: `All ${attempts.length} attempts failed: ${attempts.map((a) => `${a.lane} (${a.outcome})`).join(", ")}`,
+    });
+  }
+
+  private async attempt(lane: Lane, req: RouteRequest, signal: AbortSignal): Promise<AttemptResult> {
+    const limit = this.opts.attemptTimeoutMs?.[req.mode];
+    if (!limit) return this.opts.invoke(lane, req, signal);
+    const result = await this.opts.invoke(lane, req, AbortSignal.any([signal, AbortSignal.timeout(limit)]));
+    if (!result.ok && result.failure === "aborted" && !signal.aborted) {
+      return { ok: false, failure: "timeout", error: `${lane.key} gave no answer within ${Math.round(limit / 1000)}s` };
+    }
+    return result;
+  }
+
+  private penalize(lane: Lane, failure: AttemptFailure, result: AttemptResult): void {
+    const { ledger } = this.opts;
+    const error = result.error ?? failure;
+    switch (failure) {
+      case "quota": {
+        const ms = Math.min(result.retryAfterMs ?? lane.provider.cooldownSeconds * 1000, MAX_COOLDOWN_MS);
+        ledger.recordFailure(lane.quotaKey, "quota", error, ms);
+        if (lane.quotaKey !== lane.key) ledger.recordFailure(lane.key, "quota", error);
+        return;
+      }
+      case "auth":
+        ledger.recordFailure(lane.provider.id, "auth", error, AUTH_COOLDOWN_MS);
+        return;
+      case "unavailable":
+        ledger.recordFailure(lane.provider.id, "error", error, UNAVAILABLE_COOLDOWN_MS);
+        return;
+      case "unsupported":
+        ledger.recordFailure(lane.key, "unsupported", error, UNSUPPORTED_COOLDOWN_MS);
+        return;
+      case "timeout":
+        ledger.recordFailure(lane.key, "error", error, TIMEOUT_COOLDOWN_MS);
+        return;
+      case "error":
+        ledger.recordFailure(lane.key, "error", error);
+        return;
+      case "aborted":
+        return;
+    }
+  }
+}
