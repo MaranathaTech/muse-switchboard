@@ -6,6 +6,7 @@ import { MemoryIndex } from "./memories/memories.js";
 import { Fleet } from "./fleet/fleet.js";
 import { readFleet } from "./fleet/store.js";
 import { Catalog } from "./providers/catalog.js";
+import { redactSecrets } from "./shared/redact.js";
 import { buildCommand, childEnv, interpretProcess, runProcess, type AttemptResult } from "./providers/command.js";
 import { Router, type Invoke } from "./router/router.js";
 import { Switchboard } from "./service.js";
@@ -42,6 +43,12 @@ export interface App {
   tasks: TaskStore;
 }
 
+function scrub(text: string, known: string[]): string {
+  let out = text;
+  for (const secret of known) if (secret.length >= 16) out = out.split(secret).join("[redacted secret]");
+  return redactSecrets(out);
+}
+
 export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvoker(config.stateDir)): Promise<App> {
   const ledger = new Ledger({ file: path.join(config.stateDir, "ledger.json") });
   await ledger.load();
@@ -49,11 +56,19 @@ export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvo
   await settings.load();
   const catalog = new Catalog(config.providers);
   await catalog.refresh();
-  const fleet = new Fleet({ peers: () => readFleet(config.fleetFile) });
+  const fleet = new Fleet({
+    peers: () => readFleet(config.fleetFile),
+    localProviders: () => new Set(catalog.statuses().filter((s) => s.installed).map((s) => s.id)),
+  });
   const router = new Router({
     lanes: () => [...catalog.lanes(), ...fleet.lanes()],
     ledger,
-    invoke: (lane, req, signal) => (lane.peer ? fleet.invoke(lane, req, signal) : invoke(lane, req, signal)),
+    invoke: async (lane, req, signal) => {
+      const r = await (lane.peer ? fleet.invoke(lane, req, signal) : invoke(lane, req, signal));
+      // An agent can read the env file or fleet.json; its answer must never carry those tokens to Muse.
+      const known = [config.token, ...(await readFleet(config.fleetFile).catch(() => [])).map((p) => p.token)];
+      return { ...r, text: r.text === undefined ? undefined : scrub(r.text, known), error: r.error === undefined ? undefined : scrub(r.error, known) };
+    },
     tierOrder: config.tierOrder,
     maxAttempts: config.maxAttempts,
     strategy: () => settings.get().strategy,

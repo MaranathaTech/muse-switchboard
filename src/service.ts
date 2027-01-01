@@ -10,7 +10,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { listProjects, resolveWorkdir } from "./shared/paths.js";
 import { APP_DIR, VERSION } from "./shared/version.js";
-import type { TaskStore, TaskView } from "./tasks/taskStore.js";
+import { QueueFullError, type TaskStore, type TaskView } from "./tasks/taskStore.js";
 import type { Updater } from "./update/update.js";
 import type { Fleet } from "./fleet/fleet.js";
 
@@ -168,6 +168,19 @@ export class Switchboard {
     if (!allowed.length) throw new RequestError("Browser access is off on this switchboard (set SWITCHBOARD_BROWSER=headless, chrome or all to turn it on)");
     if (!allowed.includes(browser)) throw new RequestError(`The ${browser} browser is not allowed on this switchboard; allowed: ${allowed.join(", ")}`);
     if (mode === "agent") throw new RequestError("Browsing is not available to read-only agents; use ask, or delegate with mode write");
+    // Browsing runs a coding agent with a shell (the kit's auto-build) or Chrome actions, so it needs write access.
+    if (!this.config.writeProviders.length) {
+      throw new RequestError("Browsing runs a coding agent, so it needs write access: set SWITCHBOARD_ALLOW_WRITE=1, or to the providers allowed to browse");
+    }
+  }
+
+  private newTask(spec: Parameters<TaskStore["create"]>[0]): TaskView {
+    try {
+      return this.tasks.create(spec);
+    } catch (err) {
+      if (err instanceof QueueFullError) throw new RequestError(err.message);
+      throw err;
+    }
   }
 
   /** The fleet peer a request names, or undefined for this hub. */
@@ -182,8 +195,15 @@ export class Switchboard {
   ask(input: AskInput): TaskView {
     this.checkBrowser(input.browser, "ask");
     const machine = input.machine === undefined ? undefined : (this.remoteMachine(input.machine) ?? "");
-    const req: RouteRequest = { ...input, mode: "ask", cwd: this.config.scratchDir, machine };
-    return this.tasks.create({
+    const writers = this.config.writeProviders;
+    const req: RouteRequest = {
+      ...input,
+      mode: "ask",
+      cwd: this.config.scratchDir,
+      machine,
+      onlyProviders: input.browser && writers !== "all" ? writers : undefined,
+    };
+    return this.newTask({
       kind: "ask",
       summary: input.prompt,
       timeoutMs: this.config.askTimeoutMs,
@@ -219,9 +239,9 @@ export class Switchboard {
       cwd,
       machine: remote ?? "",
       remoteCwd: remote ? input.cwd : undefined,
-      onlyProviders: input.mode === "write" && writers !== "all" ? writers : undefined,
+      onlyProviders: (input.mode === "write" || input.browser) && writers !== "all" ? writers : undefined,
     };
-    return this.tasks.create({
+    return this.newTask({
       kind: `delegate:${input.mode}`,
       summary: `[${remote ? `${remote}:${input.cwd ?? ""}` : cwd}] ${input.prompt}`,
       timeoutMs: this.config.taskTimeoutMs,
@@ -240,7 +260,7 @@ export class Switchboard {
     providers = providers.slice(0, input.count);
     if (providers.length === 0) throw new RequestError("No provider is available to answer right now");
 
-    return this.tasks.create({
+    return this.newTask({
       kind: "fanout",
       summary: `[${providers.join(", ")}] ${input.prompt}`,
       timeoutMs: this.config.askTimeoutMs,

@@ -69,3 +69,15 @@ describe("TaskStore", () => {
     expect(store.get(ids[3])).toBeDefined();
   });
 });
+
+describe("TaskStore queue limit", () => {
+  it("refuses new tasks once the queue is full, so a flood cannot grow it without bound", () => {
+    const store = new TaskStore({ maxConcurrent: 1, maxHistory: 50, maxQueued: 2 });
+    const never = () => new Promise<never>(() => {});
+    store.create({ kind: "k", summary: "running", timeoutMs: 60_000, run: never });
+    store.create({ kind: "k", summary: "q1", timeoutMs: 60_000, run: never });
+    store.create({ kind: "k", summary: "q2", timeoutMs: 60_000, run: never });
+    expect(() => store.create({ kind: "k", summary: "q3", timeoutMs: 60_000, run: never })).toThrow(/queue is full/);
+    store.cancelAll();
+  });
+});

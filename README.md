@@ -253,7 +253,9 @@ If any step fails, it restores the backup, restarts the old version and files a 
 MaranathaTech/muse-switchboard. The issue has the versions, OS, failed step and the last lines of
 its log, with home paths shortened and secrets redacted. It needs a signed-in `gh`; set
 `SWITCHBOARD_BUG_REPORTS=0` to turn reports off. The checkout must have no local changes.
-A version that rolled back is not retried automatically; the next newer one is.
+A version that rolled back is not retried automatically; the next newer one is. Updates are not
+signature-checked: they are whatever the upstream branch holds, tested before they go live. If you
+want to read each one first, turn automatic updates off.
 `SWITCHBOARD_SELF_UPDATE=0` turns updating off entirely; checking still works.
 
 ### Add the mtcode kit (optional)
@@ -387,13 +389,34 @@ projects. With `SWITCHBOARD_MEMORIES` set, Muse can read that through `list_memo
 
 ### Write mode and safety
 
-The endpoint is public, so the bearer token is the only lock. Treat it like an SSH key.
+By default only devices on your tailnet can reach the switchboard, and the bearer token is the
+lock on top. With Funnel it is on the internet and the token is the only lock. Treat it like an
+SSH key.
 
-- **Read-only by default.** `delegate` runs agents read-only unless you set
-  `SWITCHBOARD_ALLOW_WRITE=1`. Even then, edits are limited to `ALLOWED_ROOTS`. Symlinks are
-  resolved, and `..` escapes are rejected.
-- **Ask mode has no tools.** Ask mode runs each CLI in its most restricted mode (Claude `plan`,
-  Codex `read-only` sandbox, opencode `plan` agent).
+What the switchboard enforces:
+
+- **Writes are off by default.** `delegate` runs agents read-only unless `SWITCHBOARD_ALLOW_WRITE`
+  allows it, for all providers or a listed few. Browsing also needs write access, because it runs
+  a coding agent.
+- **The working folder is confined.** `delegate` starts the agent inside `ALLOWED_ROOTS` (symlinks
+  resolved, `..` rejected); `ask` starts it in an empty scratch folder.
+- **Answers are scrubbed.** Before an answer reaches Muse, the switchboard token, every fleet
+  worker's token and anything shaped like a secret are redacted.
+- **Values that look like flags are refused.** A model or session id starting with `-` never
+  reaches a CLI.
+
+What it cannot promise, because the agents are the vendors' own CLIs running as you:
+
+- **"Read-only" is each CLI's own mode** (Claude `plan`, Codex's `read-only` sandbox, opencode's
+  `plan` agent). Those stop edits, not reads: an agent can usually read any file your user can,
+  including `~/.config/muse-switchboard/env` and `fleet.json`. The redaction above keeps the
+  tokens out of answers, but keep `ALLOWED_ROOTS` narrower than your home folder.
+- **Only Claude's ask mode has no tools.** The others run in their most restricted mode.
+- **Some write modes skip the CLI's own approvals** (Antigravity's and Grok's), and the mtcode kit
+  runs its headless `auto-build` agent. Only allow writes for providers you trust with your files.
+
+Managing it:
+
 - **Rotating the token.** Edit the env file, restart the service, and update the token in Muse.
   On Linux run `systemctl --user restart muse-switchboard`. On macOS run
   `launchctl kickstart -k gui/$(id -u)/com.maranathatech.muse-switchboard`.

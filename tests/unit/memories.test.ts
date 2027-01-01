@@ -86,6 +86,13 @@ describe("MemoryIndex", () => {
     await expect(index().read("projects:evil/CLAUDE.md")).rejects.toThrow(/not found/);
   });
 
+  it("redacts secrets in titles and descriptions too", async () => {
+    await put(path.join(home, ".claude/projects/-work-leak/memory/leak.md"), "---\nname: token ghp_0123456789abcdefghijklmnopqrstuvwxyzAB\ndescription: key sk-proj-AbCdEfGhIjKlMnOpQrStUvWx1234\n---\nbody\n");
+    const all = JSON.stringify((await index().list({ limit: 200 })).memories);
+    expect(all).not.toContain("ghp_0123");
+    expect(all).not.toContain("sk-proj-AbCd");
+  });
+
   it("pages through the list with limit and offset", async () => {
     const all = (await index().list({})).memories.map((m) => m.id);
     const first = await index().list({ limit: 3 });

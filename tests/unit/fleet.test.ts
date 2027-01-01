@@ -35,9 +35,9 @@ function fakePeer(reply: (name: string, args: Record<string, unknown>) => { isEr
   return { caller, calls };
 }
 
-async function fleetWith(reply: Parameters<typeof fakePeer>[0], peers: PeerConfig[] = [peer()], now = () => Date.now()) {
+async function fleetWith(reply: Parameters<typeof fakePeer>[0], peers: PeerConfig[] = [peer()], now = () => Date.now(), local = ["claude", "ollama"]) {
   const p = fakePeer(reply);
-  const fleet = new Fleet({ peers: async () => peers, client: () => p.caller, now, pollWaitSeconds: 1 });
+  const fleet = new Fleet({ peers: async () => peers, client: () => p.caller, now, pollWaitSeconds: 1, minPollMs: 0, localProviders: () => new Set(local) });
   await fleet.refresh();
   return { fleet, calls: p.calls };
 }
@@ -141,7 +141,7 @@ describe("Fleet.invoke", () => {
     expect(await quota.fleet.invoke(quota.fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, signal())).toMatchObject({ ok: false, failure: "quota" });
 
     const refused = await fleetWith((name) => (name === "switchboard_providers" ? { body: status() } : { isError: true, body: { error: "write mode is disabled" } }));
-    expect(await refused.fleet.invoke(refused.fleet.lanes()[0], { mode: "write", prompt: "q", cwd: "" }, signal())).toMatchObject({ ok: false, failure: "unsupported", error: expect.stringMatching(/mac: write mode is disabled/) });
+    expect(await refused.fleet.invoke(refused.fleet.lanes()[0], { mode: "write", prompt: "q", cwd: "" }, signal())).toMatchObject({ ok: false, failure: "error", error: expect.stringMatching(/mac: write mode is disabled/) });
 
     const ctl = new AbortController();
     const slow = await fleetWith((name) => {
@@ -152,5 +152,53 @@ describe("Fleet.invoke", () => {
     });
     expect(await slow.fleet.invoke(slow.fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, ctl.signal)).toMatchObject({ ok: false, failure: "aborted" });
     expect(slow.calls.at(-1)).toEqual({ name: "cancel_task", args: { task_id: "t2" } });
+  });
+});
+
+describe("fleet hardening", () => {
+  const signal = () => new AbortController().signal;
+
+  it("drops a peer whose status is malformed, without breaking routing or statuses", async () => {
+    const { fleet } = await fleetWith(() => ({ body: { hello: 1 } }));
+    expect(fleet.lanes()).toEqual([]);
+    expect(fleet.statuses()).toMatchObject([{ name: "mac", online: false, error: expect.stringMatching(/invalid status/) }]);
+  });
+
+  it("clamps a worker's scores and priority, and shares quota only for providers the hub has", async () => {
+    const s = status();
+    Object.assign(s.providers[0], { id: "codex", priority: -100, quality: { code: 99, default: -5 } });
+    const { fleet } = await fleetWith(() => ({ body: s }), [peer()], () => Date.now(), ["ollama"]);
+    const codex = fleet.lanes().find((l) => l.provider.id === "codex@mac")!;
+    expect(codex.provider.priority).toBe(0);
+    expect(codex.provider.quality).toEqual({ code: 10, default: 0 });
+    expect(codex.quotaKey).toBe("codex@mac");
+  });
+
+  it("treats a connection lost mid-task as an error (no failover in write mode) and cancels the task", async () => {
+    let polls = 0;
+    const { fleet, calls } = await fleetWith((name) => {
+      if (name === "switchboard_providers") return { body: status() };
+      if (name === "delegate") return { body: { task_id: "t3", status: "running" } };
+      if (name === "get_task") { polls++; throw new Error("ECONNRESET"); }
+      return { body: {} };
+    });
+    const r = await fleet.invoke(fleet.lanes()[0], { mode: "write", prompt: "q", cwd: "", remoteCwd: "p" }, signal());
+    expect(r).toMatchObject({ ok: false, failure: "error", error: expect.stringMatching(/ECONNRESET/) });
+    expect(calls.at(-1)).toEqual({ name: "cancel_task", args: { task_id: "t3" } });
+  });
+
+  it("waits between polls when a peer answers instantly", async () => {
+    let polls = 0;
+    const p = fakePeer((name) => {
+      if (name === "switchboard_providers") return { body: status() };
+      if (name === "ask") return { body: { task_id: "t4", status: "running" } };
+      polls++;
+      return { body: polls < 3 ? { id: "t4", status: "running" } : { id: "t4", status: "succeeded", outcome: { ok: true, text: "ok" } } };
+    });
+    const fleet = new Fleet({ peers: async () => [peer()], client: () => p.caller, pollWaitSeconds: 1, minPollMs: 60, localProviders: () => new Set(["claude"]) });
+    await fleet.refresh();
+    const started = Date.now();
+    await fleet.invoke(fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, signal());
+    expect(Date.now() - started).toBeGreaterThanOrEqual(100);
   });
 });

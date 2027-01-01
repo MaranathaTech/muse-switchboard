@@ -123,3 +123,10 @@ describe("browser access", () => {
     expect(() => buildCommand({ spec: spec("codex"), mode: "ask", prompt: "q", browser: "chrome" })).toThrow(/chrome browser/);
   });
 });
+
+describe("values that look like flags", () => {
+  it("refuses a model or session id starting with -, so it can never become a CLI option", () => {
+    expect(() => buildCommand({ spec: spec("opencode"), mode: "agent", prompt: "q", model: "--auto" })).toThrow(/model/);
+    expect(() => buildCommand({ spec: spec("opencode"), mode: "agent", prompt: "q", sessionId: "--auto" })).toThrow(/session/);
+  });
+});

@@ -30,6 +30,9 @@ export function buildCommand(inv: Invocation): Command {
     throw new Error(inv.browser ? `${spec.id} has no ${inv.browser} browser for ${inv.mode} mode` : `${spec.id} does not support ${inv.mode} mode`);
   }
   if (inv.sessionId && !spec.resumeArgs) throw new Error(`${spec.id} does not support session resume`);
+  // A value that starts with "-" would be parsed by the CLI as another option (e.g. opencode --auto).
+  if (inv.model?.startsWith("-")) throw new Error(`model must not start with "-"`);
+  if (inv.sessionId?.startsWith("-")) throw new Error(`session id must not start with "-"`);
   if (spec.promptVia === "arg" && inv.prompt.length > MAX_ARG_PROMPT_CHARS) {
     throw new Error(`${spec.id} takes the prompt as an argument; prompt exceeds ${MAX_ARG_PROMPT_CHARS} characters`);
   }

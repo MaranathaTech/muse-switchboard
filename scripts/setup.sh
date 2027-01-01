@@ -109,8 +109,9 @@ else
 fi
 
 if ! command -v gh >/dev/null 2>&1 && [[ $NO_DEPS == 0 ]]; then
-  echo "Installing the GitHub CLI (failed updates file bug reports with it)..."
-  install_pkg gh || echo "GitHub CLI not installed; bug reports for failed updates will be skipped."
+  if ask "Install the GitHub CLI with the system package manager, so failed updates can file bug reports (may ask for your password)?" y; then
+    install_pkg gh || echo "GitHub CLI not installed; bug reports for failed updates will be skipped."
+  fi
 fi
 echo "OS: $OS, Node $(node --version)"
 

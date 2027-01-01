@@ -46,8 +46,8 @@ ref_json() { printf '{"version":"%s","commit":"%s"}' "$1" "${2:0:12}"; }
 # status <state> [step] [extra json fields]
 status() {
   local extra="${3:-}"
-  printf '{"state":"%s","step":"%s","from":%s,"to":%s,"startedAt":"%s","backup":"%s"%s%s}\n' \
-    "$1" "${2:-}" "$FROM_JSON" "$TO_JSON" "$STARTED" "$BACKUP" \
+  printf '{"state":"%s","step":"%s","from":%s,"to":%s,"startedAt":"%s","backup":"%s","pid":%s%s%s}\n' \
+    "$1" "${2:-}" "$FROM_JSON" "$TO_JSON" "$STARTED" "$BACKUP" "$$" \
     "$([[ $1 == running ]] || printf ',"finishedAt":"%s"' "$(date -u +%Y-%m-%dT%H:%M:%SZ)")" "$extra" > "$STATUS.tmp"
   mv "$STATUS.tmp" "$STATUS"
 }
@@ -60,6 +60,7 @@ TO_JSON="null"
 LOCK_BEFORE="$(cat package-lock.json 2>/dev/null | cksum)"
 BACKUP="$STATE/backups/$(date +%Y%m%d-%H%M%S)-${FROM:0:12}"
 STEP_LOG="$STATE/update-step.log"
+INSTALLED=0
 : > "$STEP_LOG"
 
 mkdir -p "$BACKUP"
@@ -122,7 +123,8 @@ rollback() { # rollback <failed step>
   {
     echo "== rollback to ${FROM:0:12}"
     git reset -q --hard "$FROM"
-    [[ "$(cat package-lock.json 2>/dev/null | cksum)" == "$LOCK_BEFORE" ]] || bash -c "$INSTALL_CMD"
+    # node_modules holds the new dependencies whenever the install step ran, even when the lockfile matches.
+    if [[ $INSTALLED == 1 || "$(cat package-lock.json 2>/dev/null | cksum)" != "$LOCK_BEFORE" ]]; then bash -c "$INSTALL_CMD"; fi
     rm -rf dist
     [[ -d "$BACKUP/dist" ]] && cp -R "$BACKUP/dist" dist
     restart_service
@@ -135,11 +137,13 @@ rollback() { # rollback <failed step>
 }
 
 UPSTREAM="$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}')"
-step fetch "git fetch --quiet ${UPSTREAM%%/*}" || { TO="$FROM"; TO_VERSION="$FROM_VERSION"; rollback fetch; }
+# Nothing has changed yet if the fetch fails: no rollback, no restart, no bug report.
+step fetch "git fetch --quiet ${UPSTREAM%%/*}" || { status failed fetch; exit 1; }
 TO="$(git rev-parse "$UPSTREAM")"
 TO_VERSION="$(git show "$UPSTREAM:package.json" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).version)')"
 TO_JSON="$(ref_json "$TO_VERSION" "$TO")"
 step merge "git merge --quiet --ff-only $UPSTREAM" || rollback merge
+INSTALLED=1
 step install "$INSTALL_CMD" || rollback install
 step build "$BUILD_CMD" || rollback build
 step test "$TEST_CMD" || rollback test

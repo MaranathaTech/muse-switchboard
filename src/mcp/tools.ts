@@ -18,7 +18,7 @@ const SERVER_INSTRUCTIONS =
 /** A provider id, optionally on a fleet machine: "claude" or "claude@mac-mini". */
 const id = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}(@[a-z0-9][a-z0-9-]{0,39})?$/);
 const tag = z.string().regex(/^[a-z0-9-]{1,40}$/);
-const model = z.string().regex(/^[A-Za-z0-9._:/@[\]-]{1,200}$/, "model may only contain letters, digits and . _ : / @ - [ ]");
+const model = z.string().regex(/^(?!-)[A-Za-z0-9._:/@[\]-]{1,200}$/, "model may only contain letters, digits and . _ : / @ - [ ], and may not start with -");
 const wait = z
   .number()
   .int()
@@ -127,7 +127,7 @@ export function buildMcpServer(sb: Switchboard, maxPromptChars: number): McpServ
         ...routing,
         browser,
         machine,
-        session_id: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/).optional().describe("Continue an earlier session; requires provider"),
+        session_id: z.string().regex(/^(?!-)[A-Za-z0-9_-]{1,100}$/).optional().describe("Continue an earlier session; requires provider"),
         wait_seconds: wait,
       },
     },

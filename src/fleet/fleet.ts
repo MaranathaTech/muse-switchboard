@@ -4,6 +4,7 @@ import { laneFor, type Lane } from "../providers/catalog.js";
 import type { AttemptFailure, AttemptResult } from "../providers/command.js";
 import type { Browser, Mode, ProviderSpec, Tier } from "../providers/types.js";
 import type { RouteRequest } from "../router/router.js";
+import { z } from "zod";
 import { log } from "../shared/logger.js";
 import { VERSION } from "../shared/version.js";
 import type { PeerConfig } from "./store.js";
@@ -37,6 +38,41 @@ interface RemoteStatus {
   providers: RemoteProvider[];
 }
 
+const MODES = ["ask", "agent", "write"] as const;
+const scores = z.record(z.string(), z.number());
+/** What a worker's switchboard_providers must look like; anything else drops the worker, never the hub. */
+const statusSchema = z.object({
+  machine: z.object({
+    name: z.string(),
+    version: z.string(),
+    capacity: z.object({ running: z.number(), queued: z.number(), max: z.number() }),
+    browsers: z.array(z.enum(["headless", "chrome"])).optional(),
+  }),
+  providers: z.array(
+    z.object({
+      id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/),
+      tier: z.enum(["free", "subscription", "local"]),
+      installed: z.boolean(),
+      readyNow: z.boolean(),
+      canWrite: z.boolean(),
+      modes: z.array(z.enum(MODES)),
+      browsers: z.record(z.string(), z.array(z.enum(MODES))).default({}),
+      priority: z.number(),
+      quotaScope: z.enum(["provider", "lane"]),
+      quality: scores,
+      lanes: z.array(z.object({ lane: z.string(), readyForAsk: z.boolean(), quality: scores })).default([]),
+    }),
+  ),
+});
+
+const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
+const clampScores = (q: Record<string, number>) => Object.fromEntries(Object.entries(q).map(([k, v]) => [k, clamp(v, 0, 10)]));
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
+  });
+
 interface PeerState {
   peer: PeerConfig;
   checkedAt?: number;
@@ -52,6 +88,10 @@ export interface FleetOptions {
   staleMs?: number;
   /** How long each call to a peer waits for a result before polling with get_task. */
   pollWaitSeconds?: number;
+  /** Minimum gap between get_task polls, so a peer that answers instantly is not hammered. */
+  minPollMs?: number;
+  /** The hub's own installed providers: only those share a quota bucket with a worker's lane. */
+  localProviders?: () => Set<string>;
 }
 
 const STALE_MS = 3 * 60_000;
@@ -81,7 +121,9 @@ export class Fleet {
         try {
           const r = await this.client(peer).call("switchboard_providers", {});
           if (r.isError) throw new Error(JSON.stringify(r.body).slice(0, 200));
-          state.status = r.body as RemoteStatus;
+          const parsed = statusSchema.safeParse(r.body);
+          if (!parsed.success) throw new Error(`invalid status from ${peer.name}: ${parsed.error.issues[0]?.message ?? "bad shape"}`);
+          state.status = parsed.data as RemoteStatus;
           state.checkedAt = this.now();
           state.error = undefined;
         } catch (err) {
@@ -104,6 +146,7 @@ export class Fleet {
 
   lanes(): Lane[] {
     const out: Lane[] = [];
+    const local = this.opts.localProviders?.() ?? new Set<string>();
     for (const s of this.states.values()) {
       const status = this.live(s);
       if (!status) continue;
@@ -111,14 +154,14 @@ export class Fleet {
       for (const p of status.providers) {
         if (!p.installed || !p.readyNow) continue;
         const spec = remoteSpec(p, s.peer.name, allowed);
-        const models = p.lanes.filter((l) => l.readyForAsk).map((l) => ({ model: l.lane.slice(p.id.length + 1), quality: l.quality }));
+        const models = p.lanes.filter((l) => l.readyForAsk && l.lane.startsWith(`${p.id}:`)).map((l) => ({ model: l.lane.slice(p.id.length + 1), quality: clampScores(l.quality) }));
         const targets = models.length || !p.lanes.length ? models : null;
         if (targets === null) continue;
         spec.modelQuality = Object.fromEntries(models.map((m) => [m.model, m.quality]));
         for (const t of targets.length ? targets : [{ model: undefined }]) {
           const lane = laneFor(spec, t.model);
           const shared = p.quotaScope === "lane" && t.model ? `${p.id}:${t.model}` : p.id;
-          const perMachine = p.tier === "local" || s.peer.separateAccounts;
+          const perMachine = p.tier === "local" || s.peer.separateAccounts || !local.has(p.id);
           out.push({ ...lane, peer: s.peer.name, quotaKey: perMachine ? `${shared}@${s.peer.name}` : shared });
         }
       }
@@ -179,18 +222,21 @@ export class Fleet {
       while (!view.outcome) {
         if (signal.aborted) throw new Error("aborted");
         if (!taskId) return { ok: false, failure: "error", error: `${state.peer.name} returned no task id` };
+        const asked = Date.now();
         r = await caller.call("get_task", { task_id: taskId, wait_seconds: wait });
+        const gap = (this.opts.minPollMs ?? 1000) - (Date.now() - asked);
+        if (gap > 0) await sleep(gap, signal);
         if (r.isError) return refused(state.peer.name, r.body);
         view = r.body as TaskLike;
         if (signal.aborted) throw new Error("aborted");
       }
       return fromOutcome(state.peer.name, view.outcome);
     } catch (err) {
-      if (signal.aborted) {
-        if (taskId) await caller.call("cancel_task", { task_id: taskId }).catch(() => undefined);
-        return { ok: false, failure: "aborted", error: `${state.peer.name}: canceled` };
-      }
-      return { ok: false, failure: "unavailable", error: `${state.peer.name}: ${(err as Error).message.split("\n")[0]}` };
+      if (taskId) await caller.call("cancel_task", { task_id: taskId }).catch(() => undefined);
+      if (signal.aborted) return { ok: false, failure: "aborted", error: `${state.peer.name}: canceled` };
+      const message = `${state.peer.name}: ${(err as Error).message.split("\n")[0]}`;
+      // Once the task started, the worker may still be working: an error (no failover in write mode), not unavailable.
+      return { ok: false, failure: taskId ? "error" : "unavailable", error: message };
     }
   }
 }
@@ -216,7 +262,7 @@ function remoteSpec(p: RemoteProvider, peer: string, allowedBrowsers: Set<Browse
     bin: "",
     baseArgs: [],
     tier: p.tier,
-    priority: p.priority,
+    priority: clamp(p.priority, 0, 100),
     enabled: true,
     promptVia: "stdin",
     parser: "text",
@@ -224,7 +270,7 @@ function remoteSpec(p: RemoteProvider, peer: string, allowedBrowsers: Set<Browse
     browser: Object.keys(browser).length ? browser : undefined,
     quotaScope: p.quotaScope,
     cooldownSeconds: 600,
-    quality: p.quality,
+    quality: clampScores(p.quality),
     login: "",
     install: "",
   };
@@ -232,7 +278,8 @@ function remoteSpec(p: RemoteProvider, peer: string, allowedBrowsers: Set<Browse
 
 function refused(peer: string, body: unknown): AttemptResult {
   const error = (body as { error?: string })?.error ?? JSON.stringify(body).slice(0, 300);
-  return { ok: false, failure: "unsupported", error: `${peer}: ${error}` };
+  // A refused request says nothing about the lane's health: no cooldown.
+  return { ok: false, failure: "error", error: `${peer}: ${error}` };
 }
 
 function fromOutcome(peer: string, o: NonNullable<TaskLike["outcome"]>): AttemptResult {

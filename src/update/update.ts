@@ -24,6 +24,8 @@ export interface UpdateStatus {
   error?: string;
   report?: string;
   backup?: string;
+  /** The updater process, so a live one is never mistaken for a stale one. */
+  pid?: number;
 }
 
 export interface UpdateCheck {
@@ -137,7 +139,7 @@ export class Updater {
 
   async start(): Promise<{ started: true; from: VersionRef; to: VersionRef }> {
     const last = await this.lastUpdate();
-    if (last?.state === "running" && Date.now() - Date.parse(last.startedAt ?? "") < STALE_RUN_MS) {
+    if (last?.state === "running" && (last.pid ? alive(last.pid) : Date.now() - Date.parse(last.startedAt ?? "") < STALE_RUN_MS)) {
       throw new Error("An update is already running; check_update shows its progress");
     }
     const c = await this.check();
@@ -148,6 +150,15 @@ export class Updater {
     await writeFile(this.statusFile, JSON.stringify(status));
     (this.opts.launch ?? launchDetached)([path.join(APP_DIR, "scripts", "self-update.sh"), this.opts.appDir, this.opts.stateDir]);
     return { started: true, from: c.current, to: c.latest! };
+  }
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 

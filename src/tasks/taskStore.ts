@@ -36,17 +36,23 @@ const TERMINAL: ReadonlySet<TaskStatus> = new Set(["succeeded", "failed", "cance
 export const isTerminal = (s: TaskStatus) => TERMINAL.has(s);
 
 /** In-memory queue with bounded concurrency, timeouts, cancellation and long-poll waits. */
+const DEFAULT_MAX_QUEUED = 100;
+
+export class QueueFullError extends Error {}
+
 export class TaskStore {
   private readonly tasks = new Map<string, Task>();
   private readonly queue: string[] = [];
   private running = 0;
   private readonly events = new EventEmitter();
 
-  constructor(private readonly opts: { maxConcurrent: number; maxHistory: number }) {
+  constructor(private readonly opts: { maxConcurrent: number; maxHistory: number; maxQueued?: number }) {
     this.events.setMaxListeners(0);
   }
 
   create(spec: TaskSpec): TaskView {
+    const maxQueued = this.opts.maxQueued ?? DEFAULT_MAX_QUEUED;
+    if (this.queue.length >= maxQueued) throw new QueueFullError(`The task queue is full (${maxQueued} waiting); try again when some finish`);
     const task: Task = {
       id: randomUUID(),
       kind: spec.kind,

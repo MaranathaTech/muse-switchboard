@@ -6,6 +6,29 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- A model or session id starting with `-` is refused; it could reach a CLI as an extra option
+  (for example opencode's `--auto`, which approves permission prompts).
+- Browsing needs write access: it runs a coding agent, and an `ask` with `browser` could
+  otherwise run one with writes turned off.
+- Answers are scrubbed of the switchboard token, fleet worker tokens and secret-shaped text before
+  they reach Muse. Redaction also covers JSON-quoted secrets, bearer headers and Tailscale and
+  Hugging Face keys, and now applies to memory titles and descriptions.
+- A fleet worker's status is validated and its scores clamped; a malformed one drops that worker
+  instead of breaking routing. A worker shares quota buckets only for providers the hub has.
+- The README's safety section now says what read-only modes do not prevent.
+
+### Fixed
+- Rollback reinstalls dependencies whenever the update's install step ran; before, it kept the new
+  `node_modules` under the old build.
+- A failed fetch no longer triggers a rollback, restart and bug report.
+- A live updater is never taken for a stale one (its pid is recorded).
+- A worker refusing a request no longer benches that lane for 24 hours. A connection lost mid-task
+  is an error, not a failover, so write mode never starts a second agent; the remote task is
+  canceled. Polling a worker waits at least a second between checks.
+- The task queue is capped at 100 waiting tasks.
+- `setup.sh` asks before installing the GitHub CLI with sudo.
+
 ### Added
 - The README and `package.json` (`os`) state that only Linux and macOS are supported for now.
 - `setup.sh` installs everything unless told not to: Node.js 22 (checksum-verified, no sudo), git,

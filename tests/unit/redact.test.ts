@@ -25,3 +25,16 @@ describe("redactSecrets", () => {
     expect(redactSecrets(text)).toBe(text);
   });
 });
+
+describe("redactSecrets, more shapes", () => {
+  it("removes JSON-quoted secrets, bearer headers, Tailscale and Hugging Face keys", () => {
+    const text = [
+      '{"password": "hunter2hunter2", "api_key":"abcd1234efgh5678"}',
+      "Authorization: Bearer 0123456789abcdef0123456789abcdef",
+      "tskey-auth-kAbCdEfGh1CNTRL-0123456789abcdefghijklmnopqrstuv",
+      "hf_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+    ].join("\n");
+    const out = redactSecrets(text);
+    for (const leaked of ["hunter2", "abcd1234efgh5678", "0123456789abcdef0123456789abcdef", "tskey-auth-kAbC", "hf_AbCd"]) expect(out).not.toContain(leaked);
+  });
+});

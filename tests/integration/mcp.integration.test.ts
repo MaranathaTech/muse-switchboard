@@ -172,6 +172,16 @@ describe("MCP over HTTP", () => {
     await client.close();
   });
 
+  it("redacts the switchboard token and secret-shaped text from answers", async () => {
+    const client = await connect();
+    const { body } = await call(client, "ask", { prompt: `echo ${TOKEN} and sk-proj-AbCdEfGhIjKlMnOpQrStUvWx1234`, provider: "primary" });
+    expect(body.outcome.ok).toBe(true);
+    expect(body.outcome.text).not.toContain(TOKEN);
+    expect(body.outcome.text).not.toContain("sk-proj-AbCd");
+    expect(body.outcome.text).toContain("[redacted secret]");
+    await client.close();
+  });
+
   it("enforces the prompt size limit", async () => {
     const client = await connect();
     const res = await client.callTool({ name: "ask", arguments: { prompt: "x".repeat(1001) } });
@@ -335,7 +345,7 @@ describe("memories shared with Muse", () => {
 });
 
 describe("browser access", () => {
-  beforeAll(() => start([], [], ["headless"]));
+  beforeAll(() => start(["surfer"], [], ["headless"]));
   afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
   it("tells a hub what this machine can take: capacity, and each provider's modes, browsers and priority", async () => {
@@ -354,8 +364,22 @@ describe("browser access", () => {
     expect(body.outcome.text).toContain("--browse");
     const chrome = await call(client, "ask", { prompt: "x", browser: "chrome" });
     expect(chrome).toMatchObject({ isError: true, body: { error: expect.stringMatching(/chrome.*not allowed|allowed: headless/i) } });
+    const flag = await client.callTool({ name: "ask", arguments: { prompt: "x", model: "--auto" } });
+    expect(flag.isError).toBe(true);
     const readOnly = await call(client, "delegate", { prompt: "x", cwd: "proj", browser: "headless" });
     expect(readOnly).toMatchObject({ isError: true, body: { error: expect.stringMatching(/read-only/) } });
+    await client.close();
+  });
+});
+
+describe("browsing with writes off", () => {
+  beforeAll(() => start([], [], ["headless"]));
+  afterAll(() => new Promise<void>((r) => server.close(() => r())));
+
+  it("refuses browsing, which runs a coding agent, until writes are allowed", async () => {
+    const client = await connect();
+    const noWrite = await call(client, "ask", { prompt: "x", browser: "headless" });
+    expect(noWrite).toMatchObject({ isError: true, body: { error: expect.stringMatching(/SWITCHBOARD_ALLOW_WRITE/) } });
     await client.close();
   });
 });

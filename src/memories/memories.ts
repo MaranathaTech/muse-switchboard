@@ -118,8 +118,8 @@ async function memoryFile(source: MemorySource, base: string, rel: string, home:
     memory: {
       id: `${source}:${rel}`,
       source,
-      title: front.name ?? heading ?? path.basename(rel),
-      description: front.description,
+      title: redactSecrets(front.name ?? heading ?? path.basename(rel)),
+      description: front.description === undefined ? undefined : redactSecrets(front.description),
       project,
       path: file.startsWith(home + path.sep) ? `~${file.slice(home.length)}` : file,
       bytes: st.size,

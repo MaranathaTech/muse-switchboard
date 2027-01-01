@@ -63,6 +63,15 @@ describe("Updater.check", () => {
     expect((await new Updater({ appDir: plain, stateDir: state, enabled: true }).check()).reason).toMatch(/not a git checkout/);
   });
 
+  it("never treats an updater that is still alive as stale", async () => {
+    const u = new Updater({ appDir: app, stateDir: state, enabled: true, launch: () => undefined });
+    const old = new Date(Date.now() - 60 * 60_000).toISOString();
+    await writeFile(path.join(state, "update-status.json"), JSON.stringify({ state: "running", startedAt: old, pid: process.pid }));
+    await expect(u.start()).rejects.toThrow(/already running/);
+    await writeFile(path.join(state, "update-status.json"), JSON.stringify({ state: "running", startedAt: new Date().toISOString(), pid: 2147483646 }));
+    await expect(u.start()).resolves.toMatchObject({ started: true });
+  });
+
   it("starts the updater detached, once, and refuses when already current", async () => {
     const launched: string[][] = [];
     const u = new Updater({ appDir: app, stateDir: state, enabled: true, launch: (args) => void launched.push(args) });
@@ -164,6 +173,20 @@ describe("scripts/self-update.sh", () => {
     expect(body).toContain("failing in ~/app");
     expect(body).not.toContain(base);
     expect(body).not.toContain("sk-proj");
+  });
+
+  it("reinstalls the old dependencies on rollback after the new ones were installed", async () => {
+    const log = path.join(base, "install.log");
+    await update({ SB_INSTALL_CMD: `echo install >> "${log}"`, SB_TEST_CMD: "exit 1", SWITCHBOARD_BUG_REPORTS: "0" });
+    expect((await readFile(log, "utf8")).trim().split("\n")).toEqual(["install", "install"]);
+  });
+
+  it("does not roll back or file a report when it cannot even fetch", async () => {
+    await git(app, "remote", "set-url", "origin", path.join(base, "nowhere.git"));
+    const { from, status } = await update({});
+    expect(status).toMatchObject({ state: "failed", step: "fetch" });
+    expect(status.report).toBeUndefined();
+    expect(await git(app, "rev-parse", "HEAD")).toBe(from);
   });
 
   it("rolls back without a report when reports are off", async () => {
