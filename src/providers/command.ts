@@ -75,6 +75,8 @@ export interface ProcessResult {
 const MAX_STDOUT_CHARS = 10 * 1024 * 1024;
 const MAX_STDERR_CHARS = 32 * 1024;
 const KILL_GRACE_MS = 5_000;
+/** After the CLI exits, how long to wait for its output pipes to close (a helper may still hold them). */
+const EXIT_GRACE_MS = 2_000;
 
 export function runProcess(
   cmd: Command,
@@ -83,7 +85,8 @@ export function runProcess(
   return new Promise((resolve) => {
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(cmd.bin, cmd.args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] });
+      // Its own process group, so a kill reaches every helper the CLI started.
+      child = spawn(cmd.bin, cmd.args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"], detached: true });
     } catch (err) {
       // spawn throws synchronously for E2BIG and invalid arguments; that is a failed attempt, not a crash.
       resolve({ exitCode: null, stdout: "", stderr: "", spawnError: (err as Error).message });
@@ -92,10 +95,30 @@ export function runProcess(
     let stdout = "";
     let stderr = "";
     let killTimer: NodeJS.Timeout | undefined;
-
+    let exitTimer: NodeJS.Timeout | undefined;
+    let settled = false;
+    const killGroup = (sig: NodeJS.Signals) => {
+      try {
+        if (child.pid) process.kill(-child.pid, sig);
+      } catch {
+        try {
+          child.kill(sig);
+        } catch {
+          // already gone
+        }
+      }
+    };
+    const settle = (result: ProcessResult) => {
+      if (settled) return;
+      settled = true;
+      opts.signal.removeEventListener("abort", onAbort);
+      if (killTimer) clearTimeout(killTimer);
+      if (exitTimer) clearTimeout(exitTimer);
+      resolve(result);
+    };
     const onAbort = () => {
-      child.kill("SIGTERM");
-      killTimer = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
+      killGroup("SIGTERM");
+      killTimer = setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS);
       killTimer.unref();
     };
     if (opts.signal.aborted) onAbort();
@@ -107,20 +130,21 @@ export function runProcess(
     child.stderr.setEncoding("utf8").on("data", (d: string) => {
       stderr = (stderr + d).slice(-MAX_STDERR_CHARS);
     });
-    child.on("error", (err) => {
-      opts.signal.removeEventListener("abort", onAbort);
-      resolve({ exitCode: null, stdout, stderr, spawnError: err.message });
+    const finish = (code: number | null) =>
+      settle({ exitCode: code, stdout, stderr, aborted: opts.signal.aborted ? String(opts.signal.reason ?? "aborted") : undefined });
+    child.on("error", (err) => settle({ exitCode: null, stdout, stderr, spawnError: err.message }));
+    child.on("exit", (code) => {
+      // Helpers the CLI left behind must not outlive it or keep its pipes open.
+      killGroup("SIGTERM");
+      setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS).unref();
+      exitTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(code);
+      }, EXIT_GRACE_MS);
+      exitTimer.unref();
     });
-    child.on("close", (code) => {
-      opts.signal.removeEventListener("abort", onAbort);
-      if (killTimer) clearTimeout(killTimer);
-      resolve({
-        exitCode: code,
-        stdout,
-        stderr,
-        aborted: opts.signal.aborted ? String(opts.signal.reason ?? "aborted") : undefined,
-      });
-    });
+    child.on("close", (code) => finish(code));
 
     child.stdin.on("error", () => {});
     child.stdin.end(cmd.stdin ?? "");

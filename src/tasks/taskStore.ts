@@ -37,6 +37,7 @@ export const isTerminal = (s: TaskStatus) => TERMINAL.has(s);
 
 /** In-memory queue with bounded concurrency, timeouts, cancellation and long-poll waits. */
 const DEFAULT_MAX_QUEUED = 100;
+const ABORT_GRACE_MS = 10_000;
 
 export class QueueFullError extends Error {}
 
@@ -46,7 +47,7 @@ export class TaskStore {
   private running = 0;
   private readonly events = new EventEmitter();
 
-  constructor(private readonly opts: { maxConcurrent: number; maxHistory: number; maxQueued?: number }) {
+  constructor(private readonly opts: { maxConcurrent: number; maxHistory: number; maxQueued?: number; abortGraceMs?: number }) {
     this.events.setMaxListeners(0);
   }
 
@@ -128,13 +129,34 @@ export class TaskStore {
       () => task.controller.abort(`timed out after ${Math.round(task.spec.timeoutMs / 1000)}s`),
       task.spec.timeoutMs,
     );
+    // A run that ignores its abort must not hold a slot forever: after a grace period it is abandoned.
+    const signal = task.controller.signal;
+    const grace = this.opts.abortGraceMs ?? ABORT_GRACE_MS;
+    let graceTimer: NodeJS.Timeout | undefined;
+    const abandoned = new Promise<TaskOutcome>((resolve) => {
+      const onAbort = () => {
+        graceTimer = setTimeout(
+          () => resolve({ ok: false, error: `${String(signal.reason)}; it did not stop within ${Math.round(grace / 1000)}s, so its slot was freed` }),
+          grace,
+        );
+      };
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    });
+    const failed = (err: unknown): TaskOutcome => ({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    let run: Promise<TaskOutcome>;
+    try {
+      // Started synchronously, so a cancel right after create reaches a run that is already listening.
+      run = task.spec.run(signal).catch(failed);
+    } catch (err) {
+      run = Promise.resolve(failed(err));
+    }
     let outcome: TaskOutcome;
     try {
-      outcome = await task.spec.run(task.controller.signal);
-    } catch (err) {
-      outcome = { ok: false, error: err instanceof Error ? err.message : String(err) };
+      outcome = await Promise.race([run, abandoned]);
     } finally {
       clearTimeout(timer);
+      if (graceTimer) clearTimeout(graceTimer);
       this.running--;
     }
     const canceled = task.controller.signal.reason === "canceled";

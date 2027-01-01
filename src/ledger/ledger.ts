@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { z } from "zod";
 import { log } from "../shared/logger.js";
 import type { FailureKind } from "../providers/signals.js";
 import type { Limits } from "../providers/types.js";
@@ -12,6 +13,20 @@ const WINDOWS = {
   perMonth: 30 * 24 * 60 * MINUTE,
 } as const satisfies Record<keyof Limits, number>;
 const FLUSH_DELAY_MS = 1_000;
+/** A cooldown never lasts longer than this, even if the clock jumped or the file says otherwise. */
+const MAX_COOLDOWN_MS = 7 * 24 * 60 * MINUTE;
+const DEFAULT_MAX_ENTRIES = 1_000;
+let tmpCounter = 0;
+
+const entrySchema = z.object({
+  starts: z.array(z.number()),
+  cooldownUntil: z.number(),
+  successes: z.number(),
+  failures: z.number(),
+  lastUsedAt: z.number().optional(),
+  lastFailureKind: z.enum(["quota", "auth", "unsupported", "error"]).optional(),
+  lastError: z.string().optional(),
+});
 
 interface Entry {
   starts: number[];
@@ -43,6 +58,8 @@ export interface LedgerSnapshot {
 export interface LedgerOptions {
   file?: string;
   now?: () => number;
+  /** Most entries kept on disk (the most recently used, plus active cooldowns first). */
+  maxEntries?: number;
 }
 
 /** Tracks request counts per quota bucket in rolling windows, plus cooldowns after quota or auth failures. */
@@ -50,6 +67,7 @@ export class Ledger {
   private entries = new Map<string, Entry>();
   private readonly now: () => number;
   private flushTimer?: NodeJS.Timeout;
+  private saving: Promise<void> = Promise.resolve();
 
   constructor(private readonly opts: LedgerOptions = {}) {
     this.now = opts.now ?? Date.now;
@@ -58,8 +76,18 @@ export class Ledger {
   async load(): Promise<void> {
     if (!this.opts.file) return;
     try {
-      const data = JSON.parse(await readFile(this.opts.file, "utf8")) as { entries?: Record<string, Entry> };
-      this.entries = new Map(Object.entries(data.entries ?? {}));
+      const data = JSON.parse(await readFile(this.opts.file, "utf8")) as { entries?: Record<string, unknown> };
+      const now = this.now();
+      this.entries = new Map();
+      for (const [key, raw] of Object.entries(data.entries ?? {})) {
+        const parsed = entrySchema.safeParse(raw);
+        if (!parsed.success) {
+          log.warn("ledger entry unreadable; dropped", { key });
+          continue;
+        }
+        const e = parsed.data;
+        this.entries.set(key, { ...e, starts: e.starts.filter((t) => t <= now), cooldownUntil: Math.min(e.cooldownUntil, now + MAX_COOLDOWN_MS) });
+      }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
         log.warn("ledger state unreadable; starting empty", { file: this.opts.file, error: String(err) });
@@ -92,7 +120,7 @@ export class Ledger {
   }
 
   cooldownRemainingMs(key: string): number {
-    return Math.max(0, (this.entries.get(key)?.cooldownUntil ?? 0) - this.now());
+    return Math.min(MAX_COOLDOWN_MS, Math.max(0, (this.entries.get(key)?.cooldownUntil ?? 0) - this.now()));
   }
 
   lastFailed(key: string): boolean {
@@ -105,7 +133,7 @@ export class Ledger {
 
   usage(key: string): Usage {
     const starts = this.entries.get(key)?.starts ?? [];
-    const count = (windowMs: number) => starts.filter((t) => this.now() - t < windowMs).length;
+    const count = (windowMs: number) => starts.filter((t) => t <= this.now() && this.now() - t < windowMs).length;
     return {
       minute: count(WINDOWS.perMinute),
       hour: count(WINDOWS.perHour),
@@ -121,7 +149,7 @@ export class Ledger {
     for (const name of Object.keys(WINDOWS) as (keyof Limits)[]) {
       const max = limits[name];
       if (max === undefined) continue;
-      if (starts.filter((t) => this.now() - t < WINDOWS[name]).length >= max) return name;
+      if (starts.filter((t) => t <= this.now() && this.now() - t < WINDOWS[name]).length >= max) return name;
     }
     return undefined;
   }
@@ -139,15 +167,32 @@ export class Ledger {
     };
   }
 
-  async flush(): Promise<void> {
+  /** Writes are serialized, each through its own temp file, so concurrent flushes cannot collide. */
+  flush(): Promise<void> {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = undefined;
+    const next = this.saving.then(() => this.write());
+    this.saving = next.catch(() => undefined);
+    return next;
+  }
+
+  private async write(): Promise<void> {
     if (!this.opts.file) return;
-    const cutoff = this.now() - WINDOWS.perMonth;
-    for (const entry of this.entries.values()) entry.starts = entry.starts.filter((t) => t > cutoff);
+    const now = this.now();
+    const cutoff = now - WINDOWS.perMonth;
+    for (const [key, entry] of this.entries) {
+      entry.starts = entry.starts.filter((t) => t > cutoff && t <= now);
+      if (!entry.starts.length && entry.cooldownUntil <= now) this.entries.delete(key);
+    }
+    const max = this.opts.maxEntries ?? DEFAULT_MAX_ENTRIES;
+    if (this.entries.size > max) {
+      const rank = (e: Entry) => (e.cooldownUntil > now ? Number.MAX_SAFE_INTEGER : (e.lastUsedAt ?? 0));
+      const keep = [...this.entries].sort(([, a], [, b]) => rank(b) - rank(a)).slice(0, max);
+      this.entries = new Map(keep);
+    }
     const body = JSON.stringify({ version: 1, entries: Object.fromEntries(this.entries) });
     await mkdir(path.dirname(this.opts.file), { recursive: true });
-    const tmp = `${this.opts.file}.${process.pid}.tmp`;
+    const tmp = `${this.opts.file}.${process.pid}.${++tmpCounter}.tmp`;
     await writeFile(tmp, body, { mode: 0o600 });
     await rename(tmp, this.opts.file);
   }

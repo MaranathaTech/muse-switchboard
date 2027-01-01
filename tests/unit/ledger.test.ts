@@ -81,3 +81,52 @@ describe("Ledger", () => {
     expect(missing.usage("a").day).toBe(0);
   });
 });
+
+describe("Ledger hardening", () => {
+  it("drops idle entries at flush and caps how many it keeps", async () => {
+    const c = clock();
+    const file = path.join(await mkdtemp(path.join(os.tmpdir(), "sb-ledger-")), "ledger.json");
+    const ledger = new Ledger({ file, now: c.now, maxEntries: 3 });
+    ledger.recordStart("old");
+    c.advance(31 * DAY);
+    for (const k of ["a", "b", "c", "d"]) { ledger.recordStart(k); c.advance(MIN); }
+    ledger.recordFailure("cooling", "quota", "429", 60 * MIN);
+    await ledger.flush();
+    const keys = Object.keys(JSON.parse(await readFile(file, "utf8")).entries).sort();
+    expect(keys).not.toContain("old");
+    expect(keys).toContain("cooling");
+    expect(keys).toHaveLength(3);
+    expect(keys).toEqual(expect.arrayContaining(["d"]));
+  });
+
+  it("caps a cooldown at seven days and ignores starts from the future after a clock jump", async () => {
+    const c = clock();
+    const file = path.join(await mkdtemp(path.join(os.tmpdir(), "sb-ledger-")), "ledger.json");
+    const far = c.now() + 70 * 365 * DAY;
+    await (await import("node:fs/promises")).writeFile(file, JSON.stringify({ version: 1, entries: { p: { starts: [far, far], cooldownUntil: far, successes: 0, failures: 1 } } }));
+    const ledger = new Ledger({ file, now: c.now });
+    await ledger.load();
+    expect(ledger.cooldownRemainingMs("p")).toBeLessThanOrEqual(7 * DAY);
+    expect(ledger.usage("p")).toEqual({ minute: 0, hour: 0, day: 0, month: 0 });
+    expect(ledger.limitHit("p", { perDay: 1 })).toBeUndefined();
+  });
+
+  it("drops corrupt entries on load instead of breaking the provider", async () => {
+    const c = clock();
+    const file = path.join(await mkdtemp(path.join(os.tmpdir(), "sb-ledger-")), "ledger.json");
+    await (await import("node:fs/promises")).writeFile(file, JSON.stringify({ version: 1, entries: { bad: { starts: null }, good: { starts: [c.now()], cooldownUntil: 0, successes: 1, failures: 0 } } }));
+    const ledger = new Ledger({ file, now: c.now });
+    await ledger.load();
+    expect(() => ledger.recordStart("bad")).not.toThrow();
+    expect(ledger.usage("good").minute).toBe(1);
+    await expect(ledger.flush()).resolves.toBeUndefined();
+  });
+
+  it("survives concurrent flushes", async () => {
+    const file = path.join(await mkdtemp(path.join(os.tmpdir(), "sb-ledger-")), "ledger.json");
+    const ledger = new Ledger({ file });
+    ledger.recordStart("x");
+    await expect(Promise.all(Array.from({ length: 20 }, () => ledger.flush()))).resolves.toBeDefined();
+    expect(JSON.parse(await readFile(file, "utf8")).entries.x.starts).toHaveLength(1);
+  });
+});

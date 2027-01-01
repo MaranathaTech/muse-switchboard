@@ -4,6 +4,7 @@ import { laneFor, type Lane } from "../providers/catalog.js";
 import type { AttemptFailure, AttemptResult } from "../providers/command.js";
 import type { Browser, Mode, Tier } from "../providers/types.js";
 import { laneQuality } from "./quality.js";
+import type { Semaphore } from "../shared/limits.js";
 
 /** best_fit: strongest model for the task first, cheaper tier on ties. free_first: cheapest tier first, fit within a tier. */
 export type Strategy = "best_fit" | "free_first";
@@ -75,6 +76,8 @@ export interface RouterOptions {
   taskPriority?: () => Record<string, string[]>;
   /** Per-attempt limit so one hung lane cannot eat the whole task budget. Modes without a value have none. */
   attemptTimeoutMs?: Partial<Record<Mode, number>>;
+  /** Limits local CLI processes across all tasks (fanout included); fleet lanes run on their worker. */
+  slots?: Semaphore;
   now?: () => number;
 }
 
@@ -216,6 +219,17 @@ export class Router {
   }
 
   private async attempt(lane: Lane, req: RouteRequest, signal: AbortSignal): Promise<AttemptResult> {
+    // Wait for a process slot before the per-attempt timer starts, so queueing never counts as a timeout.
+    const release = lane.peer || !this.opts.slots ? () => {} : await this.opts.slots.acquire(signal);
+    if (!release) return { ok: false, failure: "aborted", error: "canceled while waiting for a free slot" };
+    try {
+      return await this.timedAttempt(lane, req, signal);
+    } finally {
+      release();
+    }
+  }
+
+  private async timedAttempt(lane: Lane, req: RouteRequest, signal: AbortSignal): Promise<AttemptResult> {
     // Browsing takes longer than a plain answer; the task's own timeout still applies.
     const limit = req.browser ? undefined : this.opts.attemptTimeoutMs?.[req.mode];
     if (!limit) return this.opts.invoke(lane, req, signal);

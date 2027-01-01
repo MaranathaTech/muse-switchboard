@@ -5,7 +5,7 @@ import type { Catalog } from "./providers/catalog.js";
 import type { Browser, Mode } from "./providers/types.js";
 import { laneQuality } from "./router/quality.js";
 import type { RouteRequest, Router, Strategy } from "./router/router.js";
-import type { SettingsStore } from "./settings.js";
+import { MAX_TASK_PRIORITIES, type SettingsStore } from "./settings.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { listProjects, resolveWorkdir } from "./shared/paths.js";
@@ -16,7 +16,6 @@ import type { Fleet } from "./fleet/fleet.js";
 
 export class RequestError extends Error {}
 
-const MAX_TASK_PRIORITIES = 50;
 
 export interface AskInput {
   prompt: string;

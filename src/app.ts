@@ -6,6 +6,7 @@ import { MemoryIndex } from "./memories/memories.js";
 import { Fleet } from "./fleet/fleet.js";
 import { readFleet } from "./fleet/store.js";
 import { Catalog } from "./providers/catalog.js";
+import { capText, Semaphore } from "./shared/limits.js";
 import { redactSecrets } from "./shared/redact.js";
 import { buildCommand, childEnv, interpretProcess, runProcess, type AttemptResult } from "./providers/command.js";
 import { Router, type Invoke } from "./router/router.js";
@@ -67,12 +68,17 @@ export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvo
       const r = await (lane.peer ? fleet.invoke(lane, req, signal) : invoke(lane, req, signal));
       // An agent can read the env file or fleet.json; its answer must never carry those tokens to Muse.
       const known = [config.token, ...(await readFleet(config.fleetFile).catch(() => [])).map((p) => p.token)];
-      return { ...r, text: r.text === undefined ? undefined : scrub(r.text, known), error: r.error === undefined ? undefined : scrub(r.error, known) };
+      return {
+        ...r,
+        text: r.text === undefined ? undefined : capText(scrub(r.text, known)),
+        error: r.error === undefined ? undefined : capText(scrub(r.error, known), 20_000),
+      };
     },
     tierOrder: config.tierOrder,
     maxAttempts: config.maxAttempts,
     strategy: () => settings.get().strategy,
     taskPriority: () => settings.get().taskPriority,
+    slots: new Semaphore(config.maxConcurrent),
     attemptTimeoutMs: { ask: config.attemptTimeoutMs },
   });
   const tasks = new TaskStore({ maxConcurrent: config.maxConcurrent, maxHistory: 200 });

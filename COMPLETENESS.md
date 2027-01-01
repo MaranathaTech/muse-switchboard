@@ -23,6 +23,8 @@ Status of muse-switchboard as of 2026-12-31.
 - `setup.sh` installs dependencies and all AI tools by default: the Node install and opt-out helpers
   are tested; the git, Tailscale and GitHub CLI installs use the system package manager and are
   untested in CI.
+- Hardening round 3 (router, ledger, resource limits): process-group kills, abandoned-task slots, a
+  process semaphore, answer caps and ledger pruning, tested with fake CLIs.
 - An adversarial review (2027-01-01) found 12 issues; all are fixed with tests except step
   timeouts in `self-update.sh` (a hung step now holds its pid lock instead).
 - Automatic updates (idle-only, six-hourly, no retry of a rolled-back version): unit/integration

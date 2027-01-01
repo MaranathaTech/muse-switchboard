@@ -1,4 +1,6 @@
 // Stands in for a provider CLI. argv[2] picks the behavior; the prompt arrives on stdin.
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
 const [behavior, ...rest] = process.argv.slice(2);
 
 if (rest.includes("models")) {
@@ -36,6 +38,23 @@ process.stdin.on("end", () => {
     case "cwd":
       process.stdout.write(process.cwd());
       return;
+    case "grandchild": {
+      // Starts a helper that inherits stdout (so the pipe stays open), then exits.
+      const h = spawn(process.execPath, ["-e", "setTimeout(() => {}, 600000)"], { stdio: "inherit" });
+      if (process.env.FAKE_PID_FILE) writeFileSync(process.env.FAKE_PID_FILE, String(h.pid));
+      h.unref();
+      process.stdout.write("done\n");
+      process.exit(0);
+      return;
+    }
+    case "orphan": {
+      // Starts a helper with its own stdio, then hangs until killed.
+      const h = spawn(process.execPath, ["-e", "setTimeout(() => {}, 600000)"], { stdio: "ignore" });
+      if (process.env.FAKE_PID_FILE) writeFileSync(process.env.FAKE_PID_FILE, String(h.pid));
+      h.unref();
+      setTimeout(() => {}, 600_000);
+      return;
+    }
     case "hang":
       setTimeout(() => {}, 60_000);
       return;

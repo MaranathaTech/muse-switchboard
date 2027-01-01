@@ -81,3 +81,27 @@ describe("TaskStore queue limit", () => {
     store.cancelAll();
   });
 });
+
+describe("TaskStore and tasks that ignore their abort", () => {
+  it("frees the slot of a timed-out task that never settles, so the next task runs", async () => {
+    const store = new TaskStore({ maxConcurrent: 1, maxHistory: 10, abortGraceMs: 50 });
+    const stuck = store.create({ kind: "k", summary: "stuck", timeoutMs: 50, run: () => new Promise(() => {}) });
+    const next = store.create({ kind: "k", summary: "next", timeoutMs: 5_000, run: async () => ({ ok: true }) });
+    const done = await store.waitFor(next.id, 2_000);
+    expect(done?.status).toBe("succeeded");
+    expect(store.get(stuck.id)).toMatchObject({ status: "failed", outcome: { ok: false, error: expect.stringMatching(/timed out/) } });
+  });
+
+  it("frees the slot of a canceled task that never settles, and ignores its late result", async () => {
+    const store = new TaskStore({ maxConcurrent: 1, maxHistory: 10, abortGraceMs: 50 });
+    let finishLate!: (o: { ok: boolean }) => void;
+    const stuck = store.create({ kind: "k", summary: "stuck", timeoutMs: 60_000, run: () => new Promise((r) => (finishLate = r)) });
+    store.cancel(stuck.id);
+    const next = store.create({ kind: "k", summary: "next", timeoutMs: 5_000, run: async () => ({ ok: true }) });
+    expect((await store.waitFor(next.id, 2_000))?.status).toBe("succeeded");
+    finishLate({ ok: true });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(store.get(stuck.id)?.status).toBe("canceled");
+    expect(store.stats()).toEqual({ running: 0, queued: 0 });
+  });
+});

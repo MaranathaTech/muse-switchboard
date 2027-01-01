@@ -202,3 +202,14 @@ describe("fleet hardening", () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(100);
   });
 });
+
+describe("fleet answer size", () => {
+  it("caps a worker's answer text", async () => {
+    const { fleet } = await fleetWith((name) =>
+      name === "switchboard_providers" ? { body: status() } : { body: { status: "succeeded", outcome: { ok: true, text: "z".repeat(3 * 1024 * 1024) } } },
+    );
+    const r = await fleet.invoke(fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, new AbortController().signal);
+    expect(r.text!.length).toBeLessThan(1_100_000);
+    expect(r.text).toMatch(/truncated/);
+  });
+});

@@ -3,6 +3,8 @@ import path from "node:path";
 import { STRATEGIES, type Strategy } from "./router/router.js";
 import { log } from "./shared/logger.js";
 
+export const MAX_TASK_PRIORITIES = 50;
+
 export interface RoutingSettings {
   strategy: Strategy;
   /** Task tag -> provider ids to try first, in order. */
@@ -17,6 +19,8 @@ const isPriority = (v: unknown): v is Record<string, string[]> =>
 /** Routing settings Muse can change at runtime; persisted so they survive restarts. */
 export class SettingsStore {
   private current: RoutingSettings;
+  private saving: Promise<unknown> = Promise.resolve();
+  private tmpCounter = 0;
 
   constructor(
     private readonly file: string,
@@ -51,6 +55,9 @@ export class SettingsStore {
   /** An empty list removes the task's priority. */
   async setTaskPriority(task: string, providers: string[]): Promise<RoutingSettings> {
     const next = { ...this.current.taskPriority };
+    if (providers.length && !Object.hasOwn(next, task) && Object.keys(next).length >= MAX_TASK_PRIORITIES) {
+      throw new Error(`At most ${MAX_TASK_PRIORITIES} task priorities; clear one first`);
+    }
     if (providers.length) next[task] = [...new Set(providers)];
     else delete next[task];
     this.current.taskPriority = next;
@@ -58,12 +65,17 @@ export class SettingsStore {
     return this.save();
   }
 
-  private async save(): Promise<RoutingSettings> {
+  /** Saves are serialized, each through its own temp file, and always write the latest state. */
+  private save(): Promise<RoutingSettings> {
     this.current.updatedAt = new Date().toISOString();
-    await mkdir(path.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.${process.pid}.tmp`;
-    await writeFile(tmp, JSON.stringify(this.current), { mode: 0o600 });
-    await rename(tmp, this.file);
-    return this.get();
+    const next = this.saving.then(async () => {
+      await mkdir(path.dirname(this.file), { recursive: true });
+      const tmp = `${this.file}.${process.pid}.${++this.tmpCounter}.tmp`;
+      await writeFile(tmp, JSON.stringify(this.current), { mode: 0o600 });
+      await rename(tmp, this.file);
+      return this.get();
+    });
+    this.saving = next.catch(() => undefined);
+    return next;
   }
 }

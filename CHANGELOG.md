@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Security
+- Provider CLIs run in their own process group. A timeout, cancel or normal exit kills every helper
+  they started, and a helper still holding the output pipe can no longer keep a task running.
+- A task that ignores its abort is abandoned after 10 seconds and its slot freed.
+- Local CLI processes never exceed `MAX_CONCURRENT_TASKS`, fanout included; waiting for a slot does
+  not count toward an attempt's timeout.
+- Answers kept in task history, and answers from fleet workers, are capped at about 1 MB.
+- The ledger drops idle entries and keeps at most 1,000, ignores corrupt entries, caps cooldowns at
+  seven days and ignores future timestamps after a clock jump. Ledger and settings saves are
+  serialized through unique temp files, and the 50-priority cap is enforced in the settings store.
 - Memory search matches only redacted text; matching raw text let repeated queries guess a
   redacted secret.
 - A saved provider order no longer outranks health: a listed provider whose last attempt failed

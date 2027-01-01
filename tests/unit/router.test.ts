@@ -361,3 +361,4 @@ describe("task priority and health", () => {
     expect(router.plan(req({ task: ["constructor", "__proto__", "toString"] })).lanes.map((l) => l.key)).toEqual(["a", "b"]);
   });
 });
+

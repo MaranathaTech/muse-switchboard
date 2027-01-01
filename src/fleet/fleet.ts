@@ -5,6 +5,7 @@ import type { AttemptFailure, AttemptResult } from "../providers/command.js";
 import type { Browser, Mode, ProviderSpec, Tier } from "../providers/types.js";
 import type { RouteRequest } from "../router/router.js";
 import { z } from "zod";
+import { capText } from "../shared/limits.js";
 import { log } from "../shared/logger.js";
 import { VERSION } from "../shared/version.js";
 import type { PeerConfig } from "./store.js";
@@ -283,10 +284,10 @@ function refused(peer: string, body: unknown): AttemptResult {
 }
 
 function fromOutcome(peer: string, o: NonNullable<TaskLike["outcome"]>): AttemptResult {
-  if (o.ok) return { ok: true, text: o.text, ...(o.sessionId ? { sessionId: o.sessionId } : {}) };
+  if (o.ok) return { ok: true, text: o.text === undefined ? undefined : capText(String(o.text)), ...(o.sessionId ? { sessionId: o.sessionId } : {}) };
   const last = o.attempts?.at(-1)?.outcome;
   const failure = (last && FAILURES.has(last) ? last : "error") as AttemptFailure;
-  return { ok: false, failure, error: `${peer}: ${o.error ?? "failed"}` };
+  return { ok: false, failure, error: capText(`${peer}: ${o.error ?? "failed"}`, 20_000) };
 }
 
 /** One MCP request per call: workers run stateless servers, like the hub. */
