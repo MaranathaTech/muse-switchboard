@@ -54,6 +54,7 @@ async function start(writeProviders: AppConfig["writeProviders"], memorySources:
         backup: { behavior: "ok", priority: 3, tier: "subscription" },
         where: { behavior: "cwd", priority: 99, tier: "local" },
         surfer: { behavior: "ok", priority: 98, tier: "local", browser: { headless: { ask: ["--browse"] } } },
+        sloth: { behavior: "slow", priority: 97, tier: "local" },
         resumable: { behavior: "claude-json", parser: "claude-json", priority: 4, tier: "subscription", resumeArgs: ["--resume", "{session}"] },
       }),
     ),
@@ -121,7 +122,7 @@ describe("MCP over HTTP", () => {
   it("lists the tools", async () => {
     const client = await connect();
     const names = (await client.listTools()).tools.map((t) => t.name).sort();
-    expect(names).toEqual(["ask", "cancel_task", "check_update", "delegate", "fanout", "get_instructions", "get_task", "list_memories", "list_projects", "list_tasks", "read_memory", "set_routing", "switchboard_providers", "update_switchboard"]);
+    expect(names).toEqual(["ask", "cancel_task", "check_update", "delegate", "fanout", "get_instructions", "get_task", "list_memories", "list_projects", "list_tasks", "read_memory", "set_routing", "switchboard_providers", "task_updates", "update_switchboard"]);
     await client.close();
   });
 
@@ -208,6 +209,27 @@ describe("MCP over HTTP", () => {
     }
     const logged = lines.filter((l) => l.includes('"msg":"request"')).map((l) => JSON.parse(l).rpc);
     expect(logged).toContain("batch 2: tools/call list_tasks, tools/call ask");
+  });
+
+  it("lets Muse follow a task to completion with task_updates", async () => {
+    const client = await connect();
+    const { body: snap } = await call(client, "task_updates", {});
+    expect(typeof snap.cursor).toBe("number");
+    const started = await call(client, "ask", { prompt: "take your time", provider: "sloth", wait_seconds: 0 });
+    const id = started.body.task_id;
+    let cursor = snap.cursor;
+    let finished: { id: string; status: string; outcome?: { ok: boolean; provider?: string; text?: string } } | undefined;
+    for (let i = 0; i < 10 && !finished; i++) {
+      const { body } = await call(client, "task_updates", { since: cursor, wait_seconds: 5 });
+      expect(body.cursor).toBeGreaterThanOrEqual(cursor);
+      cursor = body.cursor;
+      finished = body.tasks.find((t: { id: string; status: string }) => t.id === id && t.status === "succeeded");
+    }
+    expect(finished?.outcome).toMatchObject({ ok: true, provider: "sloth" });
+    expect(finished?.outcome?.text).toContain("slow answer: take your time");
+    const { body: quiet } = await call(client, "task_updates", { since: cursor });
+    expect(quiet.tasks.find((t: { id: string }) => t.id === id)).toBeUndefined();
+    await client.close();
   });
 
   it("enforces the prompt size limit", async () => {

@@ -32,7 +32,7 @@ src/
     catalog.ts        which CLIs are installed, model discovery, Lane construction
   ledger/ledger.ts    rolling-window usage counts and cooldowns, persisted JSON
   router/router.ts    ranking by strategy (best_fit: fit → tier; free_first: tier → fit; then priority → health → LRU) and failover
-  tasks/taskStore.ts  in-memory async tasks with long-poll waits
+  tasks/taskStore.ts  async tasks: progress reports, seq cursor for task_updates, long-poll waits, saved to tasks.json (unfinished ones load as interrupted)
   update/update.ts    check_update (git fetch, behind count, upstream version) and update_switchboard (starts scripts/self-update.sh detached)
   fleet/store.ts      fleet.json (0600): the workers a hub may use
   fleet/fleet.ts      Fleet: polls workers' switchboard_providers, turns them into <id>@<peer> lanes, forwards attempts over MCP

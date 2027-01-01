@@ -3,6 +3,7 @@ import { Ledger } from "../../src/ledger/ledger.js";
 import { laneFor, type Lane } from "../../src/providers/catalog.js";
 import type { AttemptResult } from "../../src/providers/command.js";
 import type { ProviderSpec } from "../../src/providers/types.js";
+import { Semaphore } from "../../src/shared/limits.js";
 import { Router, type RouteRequest, type Strategy } from "../../src/router/router.js";
 
 function spec(id: string, over: Partial<ProviderSpec> = {}): ProviderSpec {
@@ -362,3 +363,38 @@ describe("task priority and health", () => {
   });
 });
 
+
+describe("progress reports", () => {
+  it("reports each attempt and each failover", async () => {
+    const a = laneFor(spec("a", { priority: 1 }));
+    const b = laneFor(spec("b", { priority: 2 }));
+    const { router } = setup([a, b], { a: { ok: false, failure: "quota", error: "429" } });
+    const events: { step: string; lane: string; attempt: number; attempts: unknown[] }[] = [];
+    const r = await router.run(req(), signal(), (p) => events.push(p));
+    expect(r.ok).toBe(true);
+    expect(events.map((e) => `${e.step}:${e.lane}:${e.attempt}`)).toEqual(["trying:a:1", "failed-over:a:1", "trying:b:2"]);
+    expect(events[1].attempts).toEqual([{ lane: "a", outcome: "quota" }]);
+    expect(events.every((e) => typeof (e as { startedAt?: string }).startedAt === "string")).toBe(true);
+  });
+
+  it("reports waiting for a free process slot", async () => {
+    const slots = new Semaphore(1);
+    const held = await slots.acquire(new AbortController().signal);
+    const router = new Router({
+      lanes: () => [laneFor(spec("a"))],
+      ledger: new Ledger({}),
+      tierOrder: ["free", "subscription", "local"],
+      maxAttempts: 2,
+      strategy: () => "best_fit",
+      slots,
+      invoke: async () => ({ ok: true, text: "x" }),
+    });
+    const events: string[] = [];
+    const run = router.run(req(), signal(), (p) => events.push(p.step));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(events).toEqual(["trying", "waiting-for-slot"]);
+    held!();
+    await run;
+    expect(events).toEqual(["trying", "waiting-for-slot", "trying"]);
+  });
+});

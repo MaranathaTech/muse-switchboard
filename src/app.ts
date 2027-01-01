@@ -81,7 +81,8 @@ export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvo
     slots: new Semaphore(config.maxConcurrent),
     attemptTimeoutMs: { ask: config.attemptTimeoutMs },
   });
-  const tasks = new TaskStore({ maxConcurrent: config.maxConcurrent, maxHistory: 200 });
+  const tasks = new TaskStore({ maxConcurrent: config.maxConcurrent, maxHistory: 200, file: path.join(config.stateDir, "tasks.json") });
+  await tasks.load();
   const scratchDir = path.join(config.stateDir, "ask-scratch");
   await mkdir(scratchDir, { recursive: true, mode: 0o700 });
   const updater = new Updater({ appDir: config.appDir, stateDir: config.stateDir, enabled: config.selfUpdate, auto: config.autoUpdate });

@@ -15,6 +15,11 @@ export class Semaphore {
     this.free = Math.max(1, size);
   }
 
+  /** True when an acquire would have to wait. */
+  get busy(): boolean {
+    return this.free <= 0;
+  }
+
   /** Resolves to a release function, or null if the signal aborted first. */
   acquire(signal: AbortSignal): Promise<(() => void) | null> {
     if (signal.aborted) return Promise.resolve(null);

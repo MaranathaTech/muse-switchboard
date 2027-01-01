@@ -177,9 +177,24 @@ export function buildMcpServer(sb: Switchboard, maxPromptChars: number): McpServ
     },
     async (a) => {
       const task = sb.tasks.get(a.task_id);
-      if (!task) return json({ error: `No task ${a.task_id} (tasks are kept in memory and lost on restart)` }, true);
+      if (!task) return json({ error: `No task ${a.task_id} (only the most recent tasks are kept)` }, true);
       return settle(task, a.wait_seconds ?? 0);
     },
+  );
+
+  server.registerTool(
+    "task_updates",
+    {
+      title: "Follow tasks",
+      description:
+        "Every task that changed since a cursor: status, progress (which provider it is trying, failovers, fanout providers done and pending) and, when finished, a short outcome (ok, provider, error, first 500 characters). Pass the cursor from the previous call as since; omit since for everything held. With wait_seconds, waits for the next change. Tasks that were running when the switchboard restarted show as failed with an interrupted error. Full results: get_task.",
+      inputSchema: {
+        since: z.number().int().min(0).optional(),
+        wait_seconds: wait,
+        limit: z.number().int().min(1).max(200).default(50),
+      },
+    },
+    async (a) => json(await sb.taskUpdates({ since: a.since, waitSeconds: a.wait_seconds ?? 0, limit: a.limit })),
   );
 
   server.registerTool(

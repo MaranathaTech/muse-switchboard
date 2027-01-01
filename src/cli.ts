@@ -63,7 +63,8 @@ async function serve(): Promise<void> {
     stopping = true;
     log.info("shutting down", { signal });
     server.close();
-    app.switchboard.tasks.cancelAll();
+    app.switchboard.tasks.interruptAll();
+    await app.switchboard.tasks.flush().catch((err) => log.error("final task save failed", { error: String(err) }));
     await app.ledger.flush().catch((err) => log.error("final ledger flush failed", { error: String(err) }));
     process.exit(0);
   };

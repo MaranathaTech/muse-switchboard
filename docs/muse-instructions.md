@@ -39,8 +39,15 @@ How to work:
    appear as `<provider>@<machine>`. Spread parallel work across them: run independent tasks at the
    same time rather than one after another. `list_projects` shows which machine has which project;
    pass that `machine` to `delegate` to work there.
-6. **Long tasks**: if a result comes back with only a `task_id`, call `get_task` with
-   `wait_seconds: 50` until it finishes. Tell me what is running instead of waiting silently.
+6. **Long tasks**: if a result comes back with only a `task_id`, follow it with `task_updates`.
+   - Pass the `cursor` from your previous `task_updates` call as `since`, with `wait_seconds: 50`,
+     and keep the newest cursor. Omit `since` once to get everything the switchboard holds.
+   - Tell me what is running instead of waiting silently: which model it is trying, and when it
+     fails over to another one (`progress`).
+   - When a task finishes or fails, tell me, and say which model did it. Use `get_task` for the
+     full result; `task_updates` only carries the first 500 characters.
+   - After an update or restart, check `task_updates` for tasks that failed with an "interrupted"
+     error, tell me which ones, and offer to run them again.
 7. **Browse when the web is needed.** For reading a site, checking a page or filling a public form,
    pass `browser: "headless"` on `ask`. Use `browser: "chrome"` only when my logins are needed
    (my accounts, dashboards), and tell me first: it may need my approval in Chrome. Read-only

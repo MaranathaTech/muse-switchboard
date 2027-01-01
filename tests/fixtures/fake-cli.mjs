@@ -55,6 +55,9 @@ process.stdin.on("end", () => {
       setTimeout(() => {}, 600_000);
       return;
     }
+    case "slow":
+      setTimeout(() => process.stdout.write(`slow answer: ${input.trim()}`), 400);
+      return;
     case "hang":
       setTimeout(() => {}, 60_000);
       return;

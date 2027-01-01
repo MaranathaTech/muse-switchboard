@@ -163,6 +163,12 @@ export class Switchboard {
     }
   }
 
+  /** Tasks changed since a cursor, with short outcome digests; full results stay in get_task. */
+  async taskUpdates(q: { since?: number; waitSeconds?: number; limit?: number }) {
+    const { cursor, tasks } = await this.tasks.waitForChange(q.since, (q.waitSeconds ?? 0) * 1000, q.limit ?? 50);
+    return { cursor, ...this.tasks.stats(), tasks: tasks.map(digestTask) };
+  }
+
   async projects() {
     return { machine: this.config.machineName, roots: this.config.roots, projects: await listProjects(this.config.roots), fleet: await this.fleet.projects() };
   }
@@ -212,7 +218,7 @@ export class Switchboard {
       kind: "ask",
       summary: input.prompt,
       timeoutMs: this.config.askTimeoutMs,
-      run: (signal) => this.router.run(req, signal),
+      run: (signal, report) => this.router.run(req, signal, (p) => report({ ...p })),
     });
   }
 
@@ -250,7 +256,7 @@ export class Switchboard {
       kind: `delegate:${input.mode}`,
       summary: `[${remote ? `${remote}:${input.cwd ?? ""}` : cwd}] ${input.prompt}`,
       timeoutMs: this.config.taskTimeoutMs,
-      run: (signal) => this.router.run(req, signal),
+      run: (signal, report) => this.router.run(req, signal, (p) => report({ ...p })),
     });
   }
 
@@ -269,8 +275,20 @@ export class Switchboard {
       kind: "fanout",
       summary: `[${providers.join(", ")}] ${input.prompt}`,
       timeoutMs: this.config.askTimeoutMs,
-      run: async (signal) => {
-        const results = await Promise.all(providers.map((provider) => this.router.run({ ...base, provider }, signal)));
+      run: async (signal, report) => {
+        const done: string[] = [];
+        const startedAt = new Date().toISOString();
+        const progress = () => report({ step: "fanout", done: [...done], pending: providers.filter((p) => !done.includes(p)), startedAt });
+        progress();
+        const results = await Promise.all(
+          providers.map((provider) =>
+            this.router.run({ ...base, provider }, signal).then((r) => {
+              done.push(provider);
+              progress();
+              return r;
+            }),
+          ),
+        );
         const answers = results.map((r, i) => ({
           provider: providers[i],
           model: r.model,
@@ -284,4 +302,29 @@ export class Switchboard {
       },
     });
   }
+}
+
+interface AnswerLike {
+  provider?: string;
+  ok?: boolean;
+}
+
+/** A task as task_updates reports it: status, progress, and for finished tasks a short outcome digest. */
+function digestTask(t: TaskView) {
+  const { outcome, ...rest } = t;
+  if (!outcome) return rest;
+  const o = outcome as { ok: boolean; error?: string; provider?: string; model?: string; text?: string; answers?: AnswerLike[] };
+  return {
+    ...rest,
+    outcome: {
+      ok: o.ok,
+      provider: o.provider,
+      model: o.model,
+      error: o.error,
+      text: typeof o.text === "string" ? o.text.slice(0, 500) : undefined,
+      ...(Array.isArray(o.answers)
+        ? { answers: o.answers.length, answeredBy: o.answers.filter((a) => a.ok).map((a) => a.provider) }
+        : {}),
+    },
+  };
 }

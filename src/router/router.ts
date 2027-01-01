@@ -44,6 +44,15 @@ export interface RouteRequest {
   sessionId?: string;
 }
 
+/** What a running route reports: each attempt start, each failover, and waits for a process slot. */
+export interface RouteProgress {
+  step: "trying" | "failed-over" | "waiting-for-slot";
+  lane: string;
+  attempt: number;
+  attempts: { lane: string; outcome: AttemptLog["outcome"] }[];
+  startedAt: string;
+}
+
 export interface AttemptLog {
   lane: string;
   outcome: "ok" | AttemptFailure;
@@ -159,7 +168,7 @@ export class Router {
     return { lanes: candidates, skipped };
   }
 
-  async run(req: RouteRequest, signal: AbortSignal): Promise<RouteResult> {
+  async run(req: RouteRequest, signal: AbortSignal, onProgress?: (p: RouteProgress) => void): Promise<RouteResult> {
     const started = this.now();
     const { ledger, maxAttempts } = this.opts;
     const { lanes, skipped } = this.plan(req);
@@ -176,14 +185,23 @@ export class Router {
     }
 
     let last: AttemptResult | undefined;
-    for (const lane of lanes) {
+    const report = (step: RouteProgress["step"], lane: Lane) =>
+      onProgress?.({
+        step,
+        lane: lane.key,
+        attempt: step === "failed-over" ? attempts.length : attempts.length + 1,
+        attempts: attempts.map(({ lane: l, outcome }) => ({ lane: l, outcome })),
+        startedAt: new Date(this.now()).toISOString(),
+      });
+    for (const [index, lane] of lanes.entries()) {
       if (attempts.length >= maxAttempts) break;
       // An earlier failure in this run may have cooled down a bucket this lane shares.
       if (this.blocked(lane)) continue;
+      report("trying", lane);
 
       ledger.recordStart(lane.key);
       if (lane.quotaKey !== lane.key) ledger.recordStart(lane.quotaKey);
-      const result = await this.attempt(lane, req, signal);
+      const result = await this.attempt(lane, req, signal, () => report("waiting-for-slot", lane), () => report("trying", lane));
       last = result;
 
       if (result.ok) {
@@ -207,6 +225,7 @@ export class Router {
       if (failure === "aborted") break;
       if (failure === "error" && req.mode !== "ask") break;
       if (signal.aborted) break;
+      if (index < lanes.length - 1 && attempts.length < maxAttempts) report("failed-over", lane);
     }
 
     if (last?.failure === "aborted" || (last && last.failure === "error" && req.mode !== "ask")) {
@@ -218,9 +237,13 @@ export class Router {
     });
   }
 
-  private async attempt(lane: Lane, req: RouteRequest, signal: AbortSignal): Promise<AttemptResult> {
+  private async attempt(lane: Lane, req: RouteRequest, signal: AbortSignal, onWait: () => void, onStart: () => void): Promise<AttemptResult> {
     // Wait for a process slot before the per-attempt timer starts, so queueing never counts as a timeout.
-    const release = lane.peer || !this.opts.slots ? () => {} : await this.opts.slots.acquire(signal);
+    const slots = lane.peer ? undefined : this.opts.slots;
+    const waits = !!slots?.busy;
+    if (waits) onWait();
+    const release = slots ? await slots.acquire(signal) : () => {};
+    if (waits && release) onStart();
     if (!release) return { ok: false, failure: "aborted", error: "canceled while waiting for a free slot" };
     try {
       return await this.timedAttempt(lane, req, signal);

@@ -144,7 +144,8 @@ Those break most providers' terms and get accounts banned.
 | `ask` | One self-contained question, auto-routed with failover (no file access) |
 | `delegate` | Run a coding agent in a project directory. `mode: "agent"` reads only; `"write"` may edit, with providers allowed to write. Returns a `session_id` to continue later with the same provider |
 | `fanout` | Same question to 2–8 different providers in parallel; every answer comes back |
-| `get_task` / `cancel_task` / `list_tasks` | Work runs in the background; calls wait up to 50 s, then return a `task_id` to poll |
+| `get_task` / `cancel_task` / `list_tasks` | Work runs in the background; calls wait up to 50 s, then return a `task_id`. Tasks show live `progress` (the model being tried, failovers, fanout providers done and pending) |
+| `task_updates` | Every task that changed since a cursor, with progress and a short outcome; waits up to 50 s for the next change. Finished tasks are kept across restarts, and tasks cut off by a restart are reported as interrupted |
 | `list_memories` | What your other AI tools remember (opt-in, see below): search, list and page, newest first |
 | `read_memory` | The full text of one memory, secrets redacted |
 | `get_instructions` | The current orchestration brief and switchboard version |

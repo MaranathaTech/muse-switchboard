@@ -6,7 +6,7 @@ Status of muse-switchboard as of 2026-12-31.
 
 - MCP server over Streamable HTTP with bearer-token auth, published on the tailnet with Tailscale Serve (Funnel optional).
 - Tools: `switchboard_providers`, `ask`, `delegate` (agent/write, session resume), `fanout`,
-  `get_task`, `cancel_task`, `list_tasks`, `list_projects`.
+  `get_task`, `cancel_task`, `list_tasks`, `task_updates`, `list_projects`.
 - Router:
   - `best_fit` (default) and `free_first` strategies, switchable at runtime via `set_routing`
     and per call
@@ -78,4 +78,3 @@ Status of muse-switchboard as of 2026-12-31.
 - OAuth 2.1 (dynamic client registration) for the Muse connector, if Muse refuses bearer-token
   connectors on some accounts.
 - Usage dashboard and history beyond the ledger snapshot in `switchboard_providers`.
-- Tasks survive restarts (currently in memory only).

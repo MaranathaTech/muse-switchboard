@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Task status for Muse: tasks report live `progress` (the provider being tried, each failover, a
+  wait for a process slot, and fanout providers done and pending), and the new `task_updates` tool
+  returns every task changed since a cursor, with a short outcome, waiting up to 50 seconds for the
+  next change. Tasks are saved to `tasks.json`: finished ones survive a restart, and ones cut off by
+  a restart or update are reported as failed with an "interrupted" error. The brief tells Muse to
+  follow long work this way and offer to rerun interrupted tasks.
+
 ### Security
 - Provider CLIs run in their own process group. A timeout, cancel or normal exit kills every helper
   they started, and a helper still holding the output pipe can no longer keep a task running.
