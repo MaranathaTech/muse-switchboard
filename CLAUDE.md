@@ -63,6 +63,8 @@ scripts/              self-update.sh (backup, ff-merge, ci, build, test, restart
   abort). Plain ids never match `<id>@<peer>`, so a worker cannot forward the work again. Cloud
   tiers share the hub's quota key; local tier or `separateAccounts` get `@peer` keys.
   `RouteRequest.machine` pins a machine (`""` = the hub); delegate defaults to the hub.
+- **Per-browser env:** `ProviderSpec.browserEnv[browser]` is added to a child's env only for requests
+  with that browser (the kit's `MTCODE_HEADLESS_CHROME` opt-in); `childEnv` still strips keys after.
 - **Browsing** is off unless `SWITCHBOARD_BROWSER` is set. `ProviderSpec.browser[headless|chrome][mode]`
   replaces `modes` for a request with `browser`; the router only picks providers that have it.
   `Switchboard.checkBrowser` enforces the setting and refuses read-only agent mode.

@@ -85,3 +85,26 @@ describe("Catalog against real binaries", () => {
     expect(status).toMatchObject({ installed: false, enabled: true });
   });
 });
+
+describe("per-browser environment", () => {
+  it("sets a browser's extra env only for requests that ask for that browser", async () => {
+    const p = provider("k", "chrome-optin", {
+      env: { MTCODE_HEADLESS: "1" },
+      browser: { chrome: { ask: [] }, headless: { ask: [] } },
+      browserEnv: { chrome: { MTCODE_HEADLESS_CHROME: "1" } },
+    });
+    const run = (browser?: "chrome" | "headless") => invokeCli(laneFor(p), { mode: "ask", prompt: "q", cwd: os.tmpdir(), browser }, signal());
+    expect((await run("chrome")).text).toBe("chrome=1 headless=1");
+    expect((await run("headless")).text).toBe("chrome=unset headless=1");
+    expect((await run()).text).toBe("chrome=unset headless=1");
+  });
+
+  it("opts the mtcode and openrouter providers into Chrome only for Chrome browsing", async () => {
+    const { builtinProviders } = await import("../../src/providers/builtins.js");
+    for (const id of ["mtcode", "openrouter"]) {
+      const spec = builtinProviders().find((b) => b.id === id)!;
+      expect(spec.browserEnv).toEqual({ chrome: { MTCODE_HEADLESS_CHROME: "1" } });
+      expect(spec.env).not.toHaveProperty("MTCODE_HEADLESS_CHROME");
+    }
+  });
+});

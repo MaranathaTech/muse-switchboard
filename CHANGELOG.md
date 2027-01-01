@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Chrome browsing through the mtcode kit sets `MTCODE_HEADLESS_CHROME=1` for that request only (the
+  kit's opt-in for its Chrome tools in headless runs); plain asks and coding tasks never get it.
+  Providers can declare this with `browserEnv`.
+
 ### Added
 - Task status for Muse: tasks report live `progress` (the provider being tried, each failover, a
   wait for a process slot, and fanout providers done and pending), and the new `task_updates` tool

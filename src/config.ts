@@ -34,6 +34,12 @@ const providerSchema = z.object({
       chrome: z.object({ ask: argList.optional(), agent: argList.optional(), write: argList.optional() }).optional(),
     })
     .optional(),
+  browserEnv: z
+    .object({
+      headless: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/), z.string().max(1000)).optional(),
+      chrome: z.record(z.string().regex(/^[A-Z_][A-Z0-9_]*$/), z.string().max(1000)).optional(),
+    })
+    .optional(),
   modelArgs: argList.optional(),
   resumeArgs: argList.optional(),
   defaultModel: z.string().max(200).optional(),

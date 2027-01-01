@@ -46,6 +46,8 @@ export interface ProviderSpec {
   quality: Record<string, number>;
   /** Arg templates that replace `modes` when a request asks for a browser. */
   browser?: Partial<Record<Browser, Partial<Record<Mode, string[]>>>>;
+  /** Extra environment for a request that asks for this browser only (e.g. the kit's Chrome opt-in). */
+  browserEnv?: Partial<Record<Browser, Record<string, string>>>;
   /** Per-model fit scores by glob (e.g. "z-ai/*"), applied in order over the size-adjusted provider scores. */
   modelQuality?: Record<string, Record<string, number>>;
   /** Extra environment for this CLI; `{stateDir}` expands to the switchboard state directory. */

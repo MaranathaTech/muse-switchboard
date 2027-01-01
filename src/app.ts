@@ -24,8 +24,9 @@ export function createCliInvoker(stateDir: string): Invoke {
     } catch (err) {
       return { ok: false, failure: "error", error: (err as Error).message };
     }
+    const browserExtra = req.browser ? (lane.provider.browserEnv?.[req.browser] ?? {}) : {};
     const extra = Object.fromEntries(
-      Object.entries(lane.provider.env ?? {}).map(([k, v]) => [k, v.replaceAll("{stateDir}", stateDir)]),
+      Object.entries({ ...(lane.provider.env ?? {}), ...browserExtra }).map(([k, v]) => [k, v.replaceAll("{stateDir}", stateDir)]),
     );
     // Secrets are stripped after merging, so provider env can never reintroduce an API key.
     const env = childEnv({ ...process.env, ...extra });

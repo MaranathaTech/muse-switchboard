@@ -119,6 +119,8 @@ const BUILTINS: Builtin[] = [
     },
     // Browsing needs the shell (headless mtcode-browse.ts) or chrome_* tools, which only auto-build may use.
     browser: { headless: KIT_BROWSE, chrome: KIT_BROWSE },
+    // The kit refuses its chrome_* tools in headless runs unless this opt-in is set: only Chrome requests get it.
+    browserEnv: { chrome: { MTCODE_HEADLESS_CHROME: "1" } },
     modelArgs: ["-m", "{model}"],
     resumeArgs: ["-s", "{session}"],
     quotaScope: "provider",
@@ -146,6 +148,8 @@ const BUILTINS: Builtin[] = [
     },
     // Browsing needs the shell (headless mtcode-browse.ts) or chrome_* tools, which only auto-build may use.
     browser: { headless: KIT_BROWSE, chrome: KIT_BROWSE },
+    // The kit refuses its chrome_* tools in headless runs unless this opt-in is set: only Chrome requests get it.
+    browserEnv: { chrome: { MTCODE_HEADLESS_CHROME: "1" } },
     modelArgs: ["-m", "openrouter/{model}"],
     resumeArgs: ["-s", "{session}"],
     discover: { args: ["models", "openrouter"], pattern: "^([a-z0-9][^\\s~]*:free)\\s*$" },
