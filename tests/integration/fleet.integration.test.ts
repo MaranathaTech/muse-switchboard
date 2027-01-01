@@ -12,6 +12,7 @@ import { mergeProviders, type AppConfig } from "../../src/config.js";
 import { writeFleet } from "../../src/fleet/store.js";
 import { createHttpServer } from "../../src/mcp/httpServer.js";
 import { fakeProviders, TOKEN } from "./helpers.js";
+import { VERSION } from "../../src/shared/version.js";
 
 const CLI = new URL("../../dist/cli.js", import.meta.url).pathname;
 function cli(args: string[], env: Record<string, string>, input = ""): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -73,7 +74,7 @@ afterAll(async () => {
 describe("fleet hub", () => {
   it("shows the worker and its providers, without its token", async () => {
     const { body } = await call(hub.url, TOKEN, "switchboard_providers");
-    expect(body.fleet).toMatchObject([{ name: "worker", online: true, usable: true, version: "1.0.0", providers: expect.arrayContaining(["gpu@worker", "shared@worker"]) }]);
+    expect(body.fleet).toMatchObject([{ name: "worker", online: true, usable: true, version: VERSION, providers: expect.arrayContaining(["gpu@worker", "shared@worker"]) }]);
     expect(JSON.stringify(body)).not.toContain(PEER_TOKEN);
   });
 
@@ -111,7 +112,7 @@ describe("fleet hub", () => {
     await expect(stat(file)).rejects.toThrow();
     const added = await cli(["fleet", "add", "worker", worker.url], env, PEER_TOKEN + "\n");
     expect(added.code).toBe(0);
-    expect(added.stdout).toMatch(/worker.*1\.0\.0/);
+    expect(added.stdout).toContain(`version ${VERSION}`);
     expect(added.stdout + added.stderr).not.toContain(PEER_TOKEN);
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual([{ name: "worker", url: worker.url, token: PEER_TOKEN }]);
     expect((await stat(file)).mode & 0o777).toBe(0o600);
