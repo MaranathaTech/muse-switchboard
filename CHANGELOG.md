@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2027-01-01
+
 ### Changed
 - Chrome browsing through the mtcode kit sets `MTCODE_HEADLESS_CHROME=1` for that request only (the
   kit's opt-in for its Chrome tools in headless runs); plain asks and coding tasks never get it.
