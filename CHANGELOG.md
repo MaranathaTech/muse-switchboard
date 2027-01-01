@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `setup.sh` installs everything unless told not to: Node.js 22 (checksum-verified, no sudo), git,
+  Tailscale, the GitHub CLI, every AI tool without asking, and the mtcode kit. Opt out with
+  `--no-ai-tools`, `--skip-tools=`, `--no-mtcode` or `--no-deps`. It also offers the GitHub CLI
+  sign-in that bug reports need.
 - Automatic updates, on unless `SWITCHBOARD_AUTO_UPDATE=0` (`setup.sh --no-auto-update`): every six
   hours, when no tasks are running, the service updates itself with the same backup, tests,
   rollback and bug report as `update_switchboard`. A version that rolled back is not retried.

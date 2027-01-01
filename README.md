@@ -156,17 +156,25 @@ scripts/setup.sh
 It asks before anything that runs a vendor installer, uses sudo or publishes to the internet. It
 is safe to re-run. The seven steps:
 
-1. Checks prerequisites.
+1. Installs what it needs: Node.js 22 (the official build, checksum-verified, in your home folder,
+   so no sudo), git, Tailscale and the GitHub CLI. Only curl must already be there.
 2. Builds and runs the tests.
-3. Installs the AI CLIs. The npm ones install automatically; each vendor installer asks first.
-4. Walks you through signing in to every provider that reports it is signed out.
-5. Installs the background service (systemd on Linux, launchd on macOS), asking which folders
-   Muse may work in and whether agents may edit files.
+3. Installs every AI tool: the npm CLIs, each vendor's installer (Claude Code, opencode,
+   Antigravity, Grok Build, Ollama) and the mtcode kit, which asks for a provider key.
+4. Walks you through signing in to every provider that reports it is signed out, and to the GitHub
+   CLI for bug reports.
+5. Installs the background service (systemd on Linux, launchd on macOS). It asks which folders
+   Muse may work in, whether agents may edit files, whether to share memories, which browsers to
+   allow and whether to install updates automatically.
 6. Publishes it on your tailnet with Tailscale Serve (`--funnel` publishes on the internet instead).
 7. Tests every provider, prints the Muse connection steps, and offers to copy the token to your
    clipboard.
 
-Options: `--yes` (accept every default), `--roots=DIR[,DIR]`, `--allow-write`, `--funnel`, `--no-publish`.
+Options: `--yes` (accept every default), `--roots=DIR[,DIR]`, `--allow-write`,
+`--memories=all|SOURCE[,SOURCE]`, `--browser=all|headless|chrome`, `--no-auto-update`,
+`--funnel`, `--no-publish` and `--worker`. To install less: `--no-ai-tools`,
+`--skip-tools=claude,ollama` (ids as in `doctor`), `--no-mtcode` and `--no-deps` (only check for
+Node, git and Tailscale).
 
 The steps are also available on their own:
 

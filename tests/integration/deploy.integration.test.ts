@@ -157,3 +157,49 @@ esac
     await expect(withHealth((port) => publish([], ts, port))).rejects.toThrow(/Funnel is still on/);
   });
 });
+
+describe("installing dependencies and tools (scripts/lib.sh)", () => {
+  async function sh(script: string, env: Record<string, string>) {
+    return run("/bin/bash", ["-c", `set -euo pipefail; . "${LIB}"; ${script}`], { env: { PATH: "/usr/bin:/bin", ...env } }).then((r) => r.stdout.trim());
+  }
+
+  it("honors --no-ai-tools and --skip-tools", async () => {
+    const wanted = (env: Record<string, string>) => sh("for t in claude ollama agy; do if tool_wanted $t; then echo $t; fi; done", { HOME: "/tmp", ...env });
+    expect(await wanted({})).toBe("claude\nollama\nagy");
+    expect(await wanted({ SKIP_TOOLS: "claude, ollama" })).toBe("agy");
+    expect(await wanted({ NO_AI_TOOLS: "1" })).toBe("");
+  });
+
+  const platform = `${process.platform === "darwin" ? "darwin" : "linux"}-${process.arch === "arm64" ? "arm64" : "x64"}`;
+
+  async function fakeNodeDist(checksumOk = true) {
+    const dist = await tmp();
+    const name = `node-v22.99.0-${platform}`;
+    const bin = path.join(dist, name, "bin");
+    await mkdir(bin, { recursive: true });
+    await writeFile(path.join(bin, "node"), "#!/bin/sh\necho v22.99.0\n");
+    await writeFile(path.join(bin, "npm"), `#!/bin/sh\necho "$@" >> "$(dirname "$0")/../npm-calls"\n`);
+    await chmod(path.join(bin, "node"), 0o755);
+    await chmod(path.join(bin, "npm"), 0o755);
+    await run("tar", ["-czf", path.join(dist, `${name}.tar.gz`), "-C", dist, name]);
+    const sum = (await run("/bin/sh", ["-c", `(sha256sum "${name}.tar.gz" 2>/dev/null || shasum -a 256 "${name}.tar.gz") | cut -d' ' -f1`], { cwd: dist })).stdout.trim();
+    await writeFile(path.join(dist, "SHASUMS256.txt"), `${checksumOk ? sum : "0".repeat(64)}  ${name}.tar.gz\n`);
+    return dist;
+  }
+
+  it("installs a checksum-verified Node 22 into the home folder and points npm's global installs at ~/.local", async () => {
+    const home = await tmp();
+    const dist = await fakeNodeDist();
+    await sh("install_node22", { HOME: home, SB_NODE_DIST: `file://${dist}` });
+    expect((await run(path.join(home, ".local/bin/node"), [])).stdout.trim()).toBe("v22.99.0");
+    const calls = await readFile(path.join(home, ".local/share/muse-switchboard/node/node-v22.99.0-" + platform, "npm-calls"), "utf8");
+    expect(calls).toContain(`config set prefix ${home}/.local`);
+  });
+
+  it("refuses a Node download whose checksum does not match", async () => {
+    const home = await tmp();
+    const dist = await fakeNodeDist(false);
+    await expect(sh("install_node22", { HOME: home, SB_NODE_DIST: `file://${dist}` })).rejects.toThrow(/checksum/);
+    await expect(readFile(path.join(home, ".local/bin/node"))).rejects.toThrow();
+  });
+});

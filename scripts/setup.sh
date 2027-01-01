@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # One-command setup for muse-switchboard on Linux or macOS.
 #
-#   scripts/setup.sh                 interactive; asks before vendor installers, sudo and publishing
+#   scripts/setup.sh                 installs every dependency and AI tool; asks about settings, sudo and publishing
 #   scripts/setup.sh --yes           accept every default without asking
 #   scripts/setup.sh --roots=DIR[,DIR] --allow-write --memories=all|SOURCE[,SOURCE] --browser=all|headless|chrome --no-auto-update --funnel|--no-publish
 #   (publishes on your tailnet only unless --funnel is given)
+#   scripts/setup.sh --no-ai-tools | --skip-tools=ID[,ID] | --no-mtcode | --no-deps
+#                                    opt out of installing AI tools, some of them, the mtcode kit, or dependencies
 #   scripts/setup.sh --worker        a spare machine for a fleet hub: same install, hub instructions at the end
 #
 # Safe to re-run: every step checks what is already done.
@@ -23,6 +25,9 @@ WRITE=""
 MEMORIES=""
 BROWSER=""
 AUTO_UPDATE=""
+NO_DEPS=0
+NO_MTCODE=0
+export NO_AI_TOOLS=0 SKIP_TOOLS=""
 for arg in "$@"; do
   case "$arg" in
     --yes | -y) YES=1 ;;
@@ -34,7 +39,11 @@ for arg in "$@"; do
     --memories=*) MEMORIES="${arg#--memories=}" ;;
     --browser=*) BROWSER="${arg#--browser=}" ;;
     --no-auto-update) AUTO_UPDATE=0 ;;
-    -h | --help) sed -n '2,11p' "$0"; exit 0 ;;
+    --no-ai-tools) NO_AI_TOOLS=1 ;;
+    --skip-tools=*) SKIP_TOOLS="${arg#--skip-tools=}" ;;
+    --no-mtcode) NO_MTCODE=1 ;;
+    --no-deps) NO_DEPS=1 ;;
+    -h | --help) sed -n '2,12p' "$0"; exit 0 ;;
     *) echo "Unknown option: $arg (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -57,18 +66,51 @@ ask() {
 
 step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 
-step "1/7 Checking prerequisites"
+step "1/7 Dependencies"
 OS="$(os_name)"
 if [[ "$OS" == unsupported ]]; then echo "Only Linux and macOS are supported." >&2; exit 1; fi
-command -v node >/dev/null 2>&1 || { echo "Node.js 22+ is required: https://nodejs.org" >&2; exit 1; }
-node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)' ||
-  { echo "Node.js 22+ is required (found $(node --version))." >&2; exit 1; }
-command -v curl >/dev/null 2>&1 || { echo "curl is required." >&2; exit 1; }
+command -v curl >/dev/null 2>&1 || { echo "curl is required to download anything; install it with your package manager." >&2; exit 1; }
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
+
+node_ok() { command -v node >/dev/null 2>&1 && node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)'; }
+if ! node_ok; then
+  if [[ $NO_DEPS == 1 ]]; then echo "Node.js 22+ is required (--no-deps given): https://nodejs.org" >&2; exit 1; fi
+  echo "Installing Node.js 22 into your home folder..."
+  install_node22
+  hash -r
+  node_ok || { echo "Node.js 22 could not be installed." >&2; exit 1; }
+fi
+
+if ! command -v git >/dev/null 2>&1; then
+  if [[ $NO_DEPS == 1 ]]; then
+    echo "git is missing (needed for updates and the mtcode kit)."
+  elif [[ "$OS" == macos ]] && ! command -v brew >/dev/null 2>&1; then
+    echo "git is missing: installing Apple's command line tools (a system dialog opens)."
+    xcode-select --install 2>/dev/null || true
+  else
+    ask "git is missing. Install it with the system package manager (may ask for your password)?" y && install_pkg git || echo "git was not installed."
+  fi
+fi
+
 if TS="$(tailscale_bin 2>/dev/null)"; then
   echo "Tailscale: $TS"
-else
+elif [[ $NO_DEPS == 1 || $PUBLISH == none ]]; then
   TS=""
-  echo "Tailscale not found. Install it from https://tailscale.com/download to publish the switchboard to Muse."
+  echo "Tailscale not found. Install it from https://tailscale.com/download to publish the switchboard."
+else
+  if [[ "$OS" == macos ]]; then
+    if command -v brew >/dev/null 2>&1; then brew install --cask tailscale || true
+    else echo "Install Tailscale from the Mac App Store or https://tailscale.com/download, then re-run setup."; fi
+  elif ask "Install Tailscale with its official installer (asks for your password)?" y; then
+    curl -fsSL https://tailscale.com/install.sh | sh || echo "Tailscale install failed."
+  fi
+  TS="$(tailscale_bin 2>/dev/null || true)"
+  [[ -n "$TS" ]] && echo "Tailscale installed. Sign in once with: sudo tailscale up (or the Tailscale app)."
+fi
+
+if ! command -v gh >/dev/null 2>&1 && [[ $NO_DEPS == 0 ]]; then
+  echo "Installing the GitHub CLI (failed updates file bug reports with it)..."
+  install_pkg gh || echo "GitHub CLI not installed; bug reports for failed updates will be skipped."
 fi
 echo "OS: $OS, Node $(node --version)"
 
@@ -77,24 +119,47 @@ npm ci --no-audit --no-fund
 npm run build
 npm test
 
-step "3/7 AI command-line tools"
-SKIP_VENDOR_HINTS=1 scripts/install-clis.sh
-# fd 3 carries the tool list so prompts inside the loop still read from the terminal.
-while IFS='|' read -r bin label cmd <&3; do
-  command -v "$bin" >/dev/null 2>&1 && { echo "  $bin: installed"; continue; }
-  if [[ -z "$cmd" ]]; then
-    echo "  $bin ($label): install it from the vendor's website"
-    continue
-  fi
-  # Vendor scripts run as you; default to yes only when the user asked for --yes.
-  if ask "  Install $label?  ($cmd)" "$([[ $YES == 1 ]] && echo y || echo n)"; then
+step "3/7 AI tools"
+if [[ $NO_AI_TOOLS == 1 ]]; then
+  echo "Skipped (--no-ai-tools)."
+else
+  SKIP_VENDOR_HINTS=1 scripts/install-clis.sh
+  # fd 3 carries the tool list so vendor installers can still use the terminal.
+  while IFS='|' read -r bin label cmd <&3; do
+    tool_wanted "$bin" || { echo "  $bin: skipped"; continue; }
+    command -v "$bin" >/dev/null 2>&1 && { echo "  $bin: installed"; continue; }
+    if [[ -z "$cmd" ]]; then
+      echo "  $bin ($label): install it from the vendor's website"
+      continue
+    fi
+    echo "  Installing $label: $cmd"
     bash -c "$cmd" </dev/null || echo "  $bin install failed; continuing"
+  done 3< <(vendor_tools)
+  # Vendor installers usually put binaries in ~/.local/bin.
+  case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
+
+  if [[ $NO_MTCODE == 1 ]] || ! tool_wanted mtcode; then
+    echo "  mtcode: skipped"
+  elif command -v mtcode >/dev/null 2>&1; then
+    echo "  mtcode: installed (it updates itself)"
+  elif command -v git >/dev/null 2>&1; then
+    KIT_DIR="${MTCODE_KIT_DIR:-$HOME/.local/share/muse-switchboard/opencode-kit}"
+    echo "  Installing the mtcode kit into $KIT_DIR (it asks for a provider key the first time)"
+    if [[ -d "$KIT_DIR/.git" ]] || git clone -q https://github.com/MaranathaTech/opencode-kit.git "$KIT_DIR"; then
+      if [[ $INTERACTIVE == 1 ]]; then (cd "$KIT_DIR" && ./install-mtcode.sh) || echo "  mtcode install did not finish; run $KIT_DIR/install-mtcode.sh"
+      else echo "  Run $KIT_DIR/install-mtcode.sh from a terminal to finish: it needs a provider key."; fi
+    else
+      echo "  Could not clone the mtcode kit."
+    fi
+  else
+    echo "  mtcode: needs git; skipped"
   fi
-done 3< <(vendor_tools)
-# Vendor installers usually put binaries in ~/.local/bin.
-case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
+fi
 
 step "4/7 Signing in"
+if command -v gh >/dev/null 2>&1 && ! gh auth status >/dev/null 2>&1 && [[ $INTERACTIVE == 1 ]]; then
+  if ask "Sign in to the GitHub CLI, so a failed update can file its bug report?" y; then gh auth login || true; fi
+fi
 if [[ $INTERACTIVE == 1 ]]; then
   node dist/cli.js login || true
 else

@@ -9,17 +9,18 @@ APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 OS="$(os_name)"
 
 missing=()
-need_npm() { command -v "$1" >/dev/null 2>&1 || missing+=("$2"); }
+need_npm() { tool_wanted "$1" || return 0; command -v "$1" >/dev/null 2>&1 || missing+=("$2"); }
 need_npm gemini @google/gemini-cli
 need_npm qwen @qwen-code/qwen-code
 need_npm codex @openai/codex
 need_npm copilot @github/copilot
 
+[[ "${NO_AI_TOOLS:-0}" == 1 ]] && exit 0
 if [[ ${#missing[@]} -gt 0 ]]; then
   echo "Installing: ${missing[*]}"
   npm install -g "${missing[@]}"
 else
-  echo "gemini, qwen, codex and copilot are already installed."
+  echo "npm CLIs: nothing to install (installed or skipped)."
 fi
 
 [[ "${SKIP_VENDOR_HINTS:-0}" == 1 ]] && exit 0
