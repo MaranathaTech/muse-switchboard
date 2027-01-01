@@ -3,7 +3,7 @@
 #
 #   scripts/setup.sh                 interactive; asks before vendor installers, sudo and publishing
 #   scripts/setup.sh --yes           accept every default without asking
-#   scripts/setup.sh --roots=DIR[,DIR] --allow-write --memories=all|SOURCE[,SOURCE] --browser=all|headless|chrome --funnel|--no-publish
+#   scripts/setup.sh --roots=DIR[,DIR] --allow-write --memories=all|SOURCE[,SOURCE] --browser=all|headless|chrome --no-auto-update --funnel|--no-publish
 #   (publishes on your tailnet only unless --funnel is given)
 #   scripts/setup.sh --worker        a spare machine for a fleet hub: same install, hub instructions at the end
 #
@@ -22,6 +22,7 @@ ROOTS=""
 WRITE=""
 MEMORIES=""
 BROWSER=""
+AUTO_UPDATE=""
 for arg in "$@"; do
   case "$arg" in
     --yes | -y) YES=1 ;;
@@ -32,6 +33,7 @@ for arg in "$@"; do
     --allow-write) WRITE=1 ;;
     --memories=*) MEMORIES="${arg#--memories=}" ;;
     --browser=*) BROWSER="${arg#--browser=}" ;;
+    --no-auto-update) AUTO_UPDATE=0 ;;
     -h | --help) sed -n '2,11p' "$0"; exit 0 ;;
     *) echo "Unknown option: $arg (see --help)" >&2; exit 2 ;;
   esac
@@ -142,12 +144,21 @@ if [[ -z "$BROWSER" ]]; then
     case "$h$c" in 11) BROWSER=all ;; 10) BROWSER=headless ;; 01) BROWSER=chrome ;; *) BROWSER=off ;; esac
   fi
 fi
-export ALLOWED_ROOTS="$ROOTS" SWITCHBOARD_ALLOW_WRITE="$WRITE" SWITCHBOARD_MEMORIES="$MEMORIES" SWITCHBOARD_BROWSER="$BROWSER"
+if [[ -z "$AUTO_UPDATE" ]]; then
+  AUTO_UPDATE="$(env_value SWITCHBOARD_AUTO_UPDATE)"
+  if [[ -z "$AUTO_UPDATE" || $INTERACTIVE == 1 ]]; then
+    echo "Updates can install automatically while nothing is running. Each one is backed up first, tested,"
+    echo "and rolled back (with a bug report) if anything breaks."
+    if ask "Install switchboard updates automatically?" "$([[ "$AUTO_UPDATE" == 0 ]] && echo n || echo y)"; then AUTO_UPDATE=1; else AUTO_UPDATE=0; fi
+  fi
+fi
+export ALLOWED_ROOTS="$ROOTS" SWITCHBOARD_ALLOW_WRITE="$WRITE" SWITCHBOARD_MEMORIES="$MEMORIES" SWITCHBOARD_BROWSER="$BROWSER" SWITCHBOARD_AUTO_UPDATE="$AUTO_UPDATE"
 if [[ -f "$ENV_FILE" ]]; then
   set_env_value ALLOWED_ROOTS "$ROOTS"
   set_env_value SWITCHBOARD_ALLOW_WRITE "$WRITE"
   set_env_value SWITCHBOARD_MEMORIES "$MEMORIES"
   set_env_value SWITCHBOARD_BROWSER "$BROWSER"
+  set_env_value SWITCHBOARD_AUTO_UPDATE "$AUTO_UPDATE"
 fi
 SKIP_BUILD=1 scripts/install-service.sh
 

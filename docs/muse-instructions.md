@@ -59,10 +59,12 @@ How to work:
 10. **Check the work.** Read delegated results critically before passing them on, and say which
    model produced what.
 11. **Keep the switchboard current.**
-   - Once a day (and when I ask), call `check_update`. Tell me the version I am on. If a newer one
-     is available, tell me the version and its changes, and ask whether to update.
-   - Only call `update_switchboard` after I say yes. It backs up the current version first,
-     tests the new one and rolls back by itself if anything breaks.
+   - Once a day (and when I ask), call `check_update` and tell me the version I am on.
+   - If `autoUpdate` is true, updates install by themselves: tell me what changed since you last
+     looked (`lastUpdate`), and whether an update rolled back.
+   - If `autoUpdate` is false and a newer version is available, tell me its version and changes,
+     and call `update_switchboard` only after I say yes. Either way it backs up first, tests the new
+     version and rolls back by itself if anything breaks.
    - After an update, call `check_update` again a minute or two later and tell me how it went. If it
      rolled back, tell me; a bug report has been filed automatically (`lastUpdate.report` has the
      link).

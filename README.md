@@ -218,8 +218,11 @@ pasting anything again.
 
 ### Updates
 
-Muse checks for a new switchboard version once a day with `check_update` and asks you before
-installing it. With your yes, `update_switchboard` runs `scripts/self-update.sh` outside the service:
+Updates install automatically: every six hours (first ten minutes after start), when nothing is
+running, the service checks upstream and updates itself. `SWITCHBOARD_AUTO_UPDATE=0` (or
+`setup.sh --no-auto-update`) turns that off; Muse then asks you before each update and runs
+`update_switchboard` with your yes. Either way, the update runs `scripts/self-update.sh` outside the
+service:
 
 1. Backs up the current build and commit to `~/.local/state/muse-switchboard/backups/` (the three
    newest are kept).
@@ -230,7 +233,8 @@ If any step fails, it restores the backup, restarts the old version and files a 
 MaranathaTech/muse-switchboard. The issue has the versions, OS, failed step and the last lines of
 its log, with home paths shortened and secrets redacted. It needs a signed-in `gh`; set
 `SWITCHBOARD_BUG_REPORTS=0` to turn reports off. The checkout must have no local changes.
-`SWITCHBOARD_SELF_UPDATE=0` turns updating off; checking still works.
+A version that rolled back is not retried automatically; the next newer one is.
+`SWITCHBOARD_SELF_UPDATE=0` turns updating off entirely; checking still works.
 
 ### Add the mtcode kit (optional)
 
@@ -265,6 +269,7 @@ Environment (`~/.config/muse-switchboard/env` for the service):
 | `ALLOWED_ROOTS` | `$HOME` | Comma-separated directories `delegate` may work in |
 | `SWITCHBOARD_MACHINE_NAME` | hostname | This machine's name in a fleet |
 | `SWITCHBOARD_BROWSER` | `off` | `headless`, `chrome` or `all`: which browsers `ask` and write-mode `delegate` may drive |
+| `SWITCHBOARD_AUTO_UPDATE` | `1` | `0`: updates wait for the user's yes through Muse instead of installing automatically |
 | `SWITCHBOARD_SELF_UPDATE` | `1` | `0` stops `update_switchboard` from updating (checks still work) |
 | `SWITCHBOARD_BUG_REPORTS` | `1` | `0` stops failed updates from filing a GitHub issue |
 | `SWITCHBOARD_MEMORIES` | `0` | `all` shares every memory source with Muse; a comma list such as `claude,projects` shares only those |

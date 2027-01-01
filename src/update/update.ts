@@ -33,6 +33,7 @@ export interface UpdateCheck {
   changes: string[];
   updateAvailable: boolean;
   canUpdate: boolean;
+  autoUpdate: boolean;
   reason?: string;
   lastUpdate?: UpdateStatus;
 }
@@ -42,6 +43,8 @@ export interface UpdaterOptions {
   stateDir: string;
   /** SWITCHBOARD_SELF_UPDATE; checks still work when false. */
   enabled: boolean;
+  /** SWITCHBOARD_AUTO_UPDATE: install updates without asking (still backed up and rolled back on failure). */
+  auto?: boolean;
   /** Starts scripts/self-update.sh outside the service, which it restarts. */
   launch?: (args: string[]) => void;
 }
@@ -82,6 +85,7 @@ export class Updater {
       changes: [],
       updateAvailable: false,
       canUpdate: false,
+      autoUpdate: this.autoOn(),
       reason,
       lastUpdate,
     });
@@ -109,7 +113,26 @@ export class Updater {
           : (await this.git("merge-base", "--is-ancestor", "HEAD", upstream).then(() => false, () => true))
             ? "the checkout has commits that are not upstream, so it cannot fast-forward"
             : undefined;
-    return { current, latest, behind, changes, updateAvailable: behind > 0, canUpdate: behind > 0 && !reason, reason, lastUpdate };
+    return { current, latest, behind, changes, updateAvailable: behind > 0, canUpdate: behind > 0 && !reason, autoUpdate: this.autoOn(), reason, lastUpdate };
+  }
+
+  private autoOn(): boolean {
+    return this.opts.enabled && (this.opts.auto ?? false);
+  }
+
+  /** The service's periodic tick: update when allowed, available and idle; never retry a version that rolled back. */
+  async autoUpdate(idle: boolean): Promise<{ started: boolean; reason?: string; to?: VersionRef }> {
+    if (!this.opts.enabled) return { started: false, reason: "self-update is turned off (SWITCHBOARD_SELF_UPDATE=0)" };
+    if (!this.opts.auto) return { started: false, reason: "automatic updates are off (SWITCHBOARD_AUTO_UPDATE=0)" };
+    if (!idle) return { started: false, reason: "busy: tasks are running" };
+    const c = await this.check();
+    if (!c.canUpdate) return { started: false, reason: c.reason ?? "already up to date" };
+    const last = c.lastUpdate;
+    if (last && (last.state === "rolled_back" || last.state === "failed") && last.to?.commit === c.latest?.commit) {
+      return { started: false, reason: `${c.latest?.version} (${c.latest?.commit}) already rolled back; waiting for a newer version` };
+    }
+    const r = await this.start();
+    return { started: true, to: r.to };
   }
 
   async start(): Promise<{ started: true; from: VersionRef; to: VersionRef }> {

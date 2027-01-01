@@ -34,6 +34,7 @@ ALLOWED_ROOTS=${ALLOWED_ROOTS:-$HOME}
 SWITCHBOARD_ALLOW_WRITE=${SWITCHBOARD_ALLOW_WRITE:-0}
 SWITCHBOARD_MEMORIES=${SWITCHBOARD_MEMORIES:-0}
 SWITCHBOARD_BROWSER=${SWITCHBOARD_BROWSER:-off}
+SWITCHBOARD_AUTO_UPDATE=${SWITCHBOARD_AUTO_UPDATE:-1}
 # Services start with a minimal PATH. This is the PATH of the shell that ran the installer,
 # so every AI CLI you can run here is visible to the service. (On macOS the launchd agent
 # carries PATH itself; this line is ignored there.)

@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Automatic updates, on unless `SWITCHBOARD_AUTO_UPDATE=0` (`setup.sh --no-auto-update`): every six
+  hours, when no tasks are running, the service updates itself with the same backup, tests,
+  rollback and bug report as `update_switchboard`. A version that rolled back is not retried.
 - Fleet: a hub switchboard routes work to worker switchboards on other machines over the tailnet.
   Workers' providers appear as `<provider>@<machine>` lanes, and `delegate`/`ask` take `machine`.
   `list_projects` and `switchboard_providers` cover the whole fleet. Cloud quotas are shared

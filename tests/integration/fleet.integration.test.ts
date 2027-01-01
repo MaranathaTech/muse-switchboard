@@ -33,7 +33,7 @@ async function machine(name: string, token: string, providers: Parameters<typeof
   await writeFile(path.join(root, "package.json"), JSON.stringify({ version: "1.0.0" }));
   const config: AppConfig = {
     token, host: "127.0.0.1", port: 0, roots: [root], writeProviders: "all", memorySources: [], browsers: [],
-    home: root, appDir: root, selfUpdate: false, machineName: name, fleetFile,
+    home: root, appDir: root, selfUpdate: false, autoUpdate: false, machineName: name, fleetFile,
     maxConcurrent: 4, askTimeoutMs: 20_000, attemptTimeoutMs: 10_000, taskTimeoutMs: 20_000, maxPromptChars: 1000,
     stateDir: path.join(root, ".state"), tierOrder: ["free", "subscription", "local"], maxAttempts: 4, strategy: "best_fit", taskPriority: {},
     providers: mergeProviders(fakeProviders(providers)),

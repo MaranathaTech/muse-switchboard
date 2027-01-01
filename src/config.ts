@@ -95,6 +95,8 @@ export interface AppConfig {
   appDir: string;
   /** SWITCHBOARD_SELF_UPDATE: on unless "0". */
   selfUpdate: boolean;
+  /** SWITCHBOARD_AUTO_UPDATE: install updates without asking; on unless "0". */
+  autoUpdate: boolean;
   /** Workers this hub may send work to (fleet.json, 0600). */
   fleetFile: string;
   /** This machine's name in a fleet (SWITCHBOARD_MACHINE_NAME, default the hostname). */
@@ -202,6 +204,7 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
     home: env.HOME || os.homedir(),
     appDir: APP_DIR,
     selfUpdate: env.SWITCHBOARD_SELF_UPDATE !== "0",
+    autoUpdate: env.SWITCHBOARD_AUTO_UPDATE !== "0",
     browsers: parseBrowsers(env.SWITCHBOARD_BROWSER),
     fleetFile: fleetFile(env),
     machineName: (env.SWITCHBOARD_MACHINE_NAME || os.hostname()).toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 40),

@@ -54,6 +54,7 @@ describe("loadConfig", () => {
       writeProviders: [],
       memorySources: [],
       selfUpdate: true,
+      autoUpdate: true,
       browsers: [],
       tierOrder: ["subscription", "free"],
       maxAttempts: 4,

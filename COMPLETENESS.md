@@ -20,6 +20,8 @@ Status of muse-switchboard as of 2026-12-31.
   real switchboards in one test process. Not yet run across two physical machines.
 - Browsing (`browser: headless|chrome`): both answered live, through mtcode (headless) and Claude in
   Chrome. The kit's `chrome_*` path is configured but not yet run through the switchboard.
+- Automatic updates (idle-only, six-hourly, no retry of a rolled-back version): unit/integration
+  tested; not yet seen installing a real release.
 - Served instructions (`get_instructions`) and self-update (`check_update`, `update_switchboard`)
   with backup, rollback and GitHub issue reports. Tested against throwaway git repos, and a
   real update (npm ci, build, full tests) ran in a sandbox clone. The systemd-run launch works on

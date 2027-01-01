@@ -32,6 +32,7 @@ async function start(writeProviders: AppConfig["writeProviders"], memorySources:
     home: path.join(root, ".home"),
     appDir: root,
     selfUpdate: true,
+    autoUpdate: false,
     browsers,
     machineName: "test-hub",
     fleetFile: path.join(root, "fleet.json"),

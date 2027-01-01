@@ -76,6 +76,40 @@ describe("Updater.check", () => {
   });
 });
 
+describe("Updater.autoUpdate", () => {
+  const updater = (over: { auto?: boolean; enabled?: boolean } = {}) => {
+    const launched: string[][] = [];
+    const u = new Updater({ appDir: app, stateDir: state, enabled: over.enabled ?? true, auto: over.auto ?? true, launch: (args) => void launched.push(args) });
+    return { u, launched };
+  };
+
+  it("starts an update by itself when one is available and nothing is running", async () => {
+    const { u, launched } = updater();
+    expect(await u.autoUpdate(true)).toMatchObject({ started: true });
+    expect(launched).toHaveLength(1);
+  });
+
+  it("waits while tasks are running, and does nothing when turned off", async () => {
+    expect(await updater().u.autoUpdate(false)).toMatchObject({ started: false, reason: expect.stringMatching(/busy/) });
+    expect(await updater({ auto: false }).u.autoUpdate(true)).toMatchObject({ started: false, reason: expect.stringMatching(/SWITCHBOARD_AUTO_UPDATE/) });
+    expect(await updater({ enabled: false }).u.autoUpdate(true)).toMatchObject({ started: false, reason: expect.stringMatching(/SWITCHBOARD_SELF_UPDATE/) });
+  });
+
+  it("does not retry a version that already rolled back, but takes a newer one", async () => {
+    const latest = (await git(upstream, "rev-parse", "HEAD")).slice(0, 12);
+    await writeFile(path.join(state, "update-status.json"), JSON.stringify({ state: "rolled_back", to: { version: "0.2.0", commit: latest } }));
+    expect(await updater().u.autoUpdate(true)).toMatchObject({ started: false, reason: expect.stringMatching(/rolled back/) });
+    await commitVersion(upstream, "0.3.0", "Fix it");
+    await git(upstream, "push", "-q", "origin", "HEAD:main");
+    expect(await updater().u.autoUpdate(true)).toMatchObject({ started: true });
+  });
+
+  it("reports whether automatic updates are on", async () => {
+    expect((await updater().u.check()).autoUpdate).toBe(true);
+    expect((await updater({ auto: false }).u.check()).autoUpdate).toBe(false);
+  });
+});
+
 describe("scripts/self-update.sh", () => {
   async function fakeGh() {
     const bin = path.join(base, "gh");

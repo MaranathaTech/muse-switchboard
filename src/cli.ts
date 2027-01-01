@@ -16,6 +16,8 @@ import { VERSION } from "./shared/version.js";
 
 const CATALOG_REFRESH_MS = 30 * 60_000;
 const FLEET_REFRESH_MS = 60_000;
+const AUTO_UPDATE_FIRST_MS = 10 * 60_000;
+const AUTO_UPDATE_EVERY_MS = 6 * 60 * 60_000;
 const PROBE_TIMEOUT_MS = 120_000;
 const out = (line = ""): void => void process.stdout.write(line + "\n");
 
@@ -32,6 +34,15 @@ async function serve(): Promise<void> {
     app.fleet.refresh().catch((err) => log.error("fleet refresh failed", { error: String(err) }));
   }, FLEET_REFRESH_MS);
   fleetRefresh.unref();
+  const autoUpdate = () => {
+    const { running, queued } = app.tasks.stats();
+    app.updater
+      .autoUpdate(running === 0 && queued === 0)
+      .then((r) => (r.started ? log.info("automatic update started", { to: r.to }) : log.debug("no automatic update", { reason: r.reason })))
+      .catch((err) => log.error("automatic update check failed", { error: String(err) }));
+  };
+  setTimeout(autoUpdate, AUTO_UPDATE_FIRST_MS).unref();
+  setInterval(autoUpdate, AUTO_UPDATE_EVERY_MS).unref();
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

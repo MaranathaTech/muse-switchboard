@@ -38,6 +38,8 @@ export interface App {
   ledger: Ledger;
   router: Router;
   fleet: Fleet;
+  updater: Updater;
+  tasks: TaskStore;
 }
 
 export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvoker(config.stateDir)): Promise<App> {
@@ -61,8 +63,8 @@ export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvo
   const tasks = new TaskStore({ maxConcurrent: config.maxConcurrent, maxHistory: 200 });
   const scratchDir = path.join(config.stateDir, "ask-scratch");
   await mkdir(scratchDir, { recursive: true, mode: 0o700 });
-  const updater = new Updater({ appDir: config.appDir, stateDir: config.stateDir, enabled: config.selfUpdate });
+  const updater = new Updater({ appDir: config.appDir, stateDir: config.stateDir, enabled: config.selfUpdate, auto: config.autoUpdate });
   const memories = new MemoryIndex({ home: config.home, roots: config.roots, sources: config.memorySources });
   const switchboard = new Switchboard({ ...config, scratchDir }, catalog, ledger, router, settings, tasks, memories, updater, fleet);
-  return { switchboard, catalog, ledger, router, fleet };
+  return { switchboard, catalog, ledger, router, fleet, updater, tasks };
 }
