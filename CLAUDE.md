@@ -69,8 +69,13 @@ scripts/              self-update.sh (backup, ff-merge, ci, build, test, restart
   replaces `modes` for a request with `browser`; the router only picks providers that have it.
   `Switchboard.checkBrowser` enforces the setting and refuses read-only agent mode.
 - **Memories** are off unless `SWITCHBOARD_MEMORIES` is set. `MemoryIndex` re-scans fixed locations
-  on every call, reads regular files only (`lstat`, never symlinks), resolves ids only to files it
-  listed, and runs `redactSecrets` on everything returned.
+  on every call, resolves ids only to files it listed, and runs `scrub` on everything returned.
+  Project files must be regular files inside their project (never symlinks); home sources follow a
+  dotfile symlink to a user-owned regular file outside `NEVER_FOLLOW_INTO`. Every read goes
+  through `readPinned` (O_NOFOLLOW, same dev and inode as the scan saw).
+- **State files** are read defensively: a bad fleet.json, journal or settings.json logs a warning and
+  never stops startup (cli.ts's startup chain has a `.catch`); settings load is held to
+  `set_routing`'s limits. The state dir is 0700.
 - **Lane** = provider plus optional model. `quotaScope: "lane"` gives each model its own bucket
   (opencode free models, ollama). `"provider"` shares one bucket.
 - **Failure kinds and what the router does:**

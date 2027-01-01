@@ -32,6 +32,8 @@ Status of muse-switchboard as of 2026-12-31.
   a real worker machine.
 - Write-mode failover stops after any started attempt (round 13); env opt-ins and headless are
   forced per request.
+- Hardening round 17 (memories and state files): a bad fleet.json, journal or settings.json no
+  longer stops the service; the state dir is 0700; note-style secret labels are redacted.
 - An adversarial review (2027-01-01) found 12 issues, and hardening rounds have found more; all are
   fixed with tests, including step time limits in `self-update.sh`.
 - Automatic updates (idle-only, six-hourly, no retry of a rolled-back version): unit/integration
@@ -41,7 +43,8 @@ Status of muse-switchboard as of 2026-12-31.
   real update (npm ci, build, full tests) ran in a sandbox clone. The systemd-run launch works on
   Linux; a live self-restart of the service and the macOS launch are untested.
 - Memory sharing (`list_memories`, `read_memory`): opt-in, redacted plus known-token scrub, no symlinks
-  or symlinked folders. Verified live on 403
+  or symlinked folders in projects, dotfile symlinks followed in home sources, inode-pinned reads
+  (round 17). Verified live on 406
   real memories. Codex's SQLite memory store is not read (internal format; only `~/.codex/AGENTS.md`).
 - `mtcode` provider (the user's kit, headless): probed and answered through the live service.
 - Model discovery (opencode, ollama).

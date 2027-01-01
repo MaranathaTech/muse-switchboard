@@ -172,7 +172,7 @@ export class Updater {
         if (!c.canUpdate) throw new Error(`Cannot update: ${c.reason}`);
       } catch (err) {
         if (previous === undefined) await rm(this.statusFile, { force: true });
-        else await writeFile(this.statusFile, previous);
+        else await writeFile(this.statusFile, previous, { mode: 0o600 });
         throw err;
       }
       await this.writeStatus({ state: "running", step: "starting", from: c.current, to: c.latest, startedAt: new Date().toISOString(), pid: process.pid });
@@ -184,9 +184,9 @@ export class Updater {
   }
 
   private async writeStatus(status: UpdateStatus): Promise<void> {
-    await mkdir(this.opts.stateDir, { recursive: true });
+    await mkdir(this.opts.stateDir, { recursive: true, mode: 0o700 });
     const tmp = `${this.statusFile}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(tmp, JSON.stringify(status));
+    await writeFile(tmp, JSON.stringify(status), { mode: 0o600 });
     await rename(tmp, this.statusFile);
   }
 }

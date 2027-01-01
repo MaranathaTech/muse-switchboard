@@ -5,6 +5,7 @@ import { MEMORY_SOURCES } from "../memories/memories.js";
 import { BROWSERS } from "../providers/types.js";
 import { STRATEGIES } from "../router/router.js";
 import { RequestError, type Switchboard } from "../service.js";
+import { MAX_PRIORITY_PROVIDERS, PROVIDER_ID, TASK_TAG } from "../settings.js";
 import { VERSION } from "../shared/version.js";
 import type { TaskView } from "../tasks/taskStore.js";
 
@@ -16,8 +17,8 @@ const SERVER_INSTRUCTIONS =
   "muse-switchboard hands work to the user's other AI tools. Call get_instructions at the start of every conversation and every few hours, and follow what it returns.";
 
 /** A provider id, optionally on a fleet machine: "claude" or "claude@mac-mini". */
-const id = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}(@[a-z0-9][a-z0-9-]{0,39})?$/);
-const tag = z.string().regex(/^[a-z0-9-]{1,40}$/);
+const id = z.string().regex(PROVIDER_ID);
+const tag = z.string().regex(TASK_TAG);
 const model = z.string().regex(/^(?!-)[A-Za-z0-9._:/@[\]-]{1,200}$/, "model may only contain letters, digits and . _ : / @ - [ ], and may not start with -");
 const wait = z
   .number()
@@ -97,7 +98,7 @@ export function buildMcpServer(sb: Switchboard, maxPromptChars: number, ctx: { f
         "Change how the switchboard picks models from now on (saved across restarts). strategy best_fit: strongest model for each task first, failing over to the next best as quotas run out. free_first: use free tiers first to save subscription credits, then subscriptions, then local. Individual calls can still override with their own strategy. task_priority sets the providers to try first, in order, for one task tag (e.g. code: claude, mtcode, codex); other providers follow in the usual order, and an empty list clears it.",
       inputSchema: {
         strategy: z.enum(STRATEGIES).optional(),
-        task_priority: z.object({ task: tag, providers: z.array(id).max(20) }).optional(),
+        task_priority: z.object({ task: tag, providers: z.array(id).max(MAX_PRIORITY_PROVIDERS) }).optional(),
       },
     },
     guard(async (a) => json(await sb.setRouting({ strategy: a.strategy, taskPriority: a.task_priority }))),

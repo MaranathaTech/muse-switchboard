@@ -237,7 +237,7 @@ export class TaskStore {
       entries[i] = { ...entries[i], outcome: stripText(outcome), digested: true };
       json = JSON.stringify({ seq: this.seq, tasks: entries });
     }
-    await mkdir(path.dirname(file), { recursive: true });
+    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     const tmp = `${file}.${process.pid}.${++this.tmpCounter}.tmp`;
     await writeFile(tmp, json, { mode: 0o600 });
     await rename(tmp, file);

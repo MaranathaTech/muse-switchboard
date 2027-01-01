@@ -26,3 +26,39 @@ describe("SettingsStore", () => {
     expect(Object.keys(s.get().taskPriority)).toHaveLength(50);
   });
 });
+
+describe("loading a hand-edited or hostile settings.json (round 17)", () => {
+  it("keeps only entries set_routing itself could have saved, and never crashes", async () => {
+    const { writeFile } = await import("node:fs/promises");
+    const { file, s } = await store();
+    const taskPriority: Record<string, unknown> = {
+      code: ["claude", "mtcode", "claude"],
+      "Bad Tag": ["claude"],
+      ["x".repeat(41)]: ["claude"],
+      writing: ["--evil", "codex"],
+      big: Array.from({ length: 30 }, (_, i) => `p${i}`),
+      empty: [],
+      notalist: "claude",
+    };
+    for (let i = 0; i < 80; i++) taskPriority[`t${i}`] = ["a"];
+    await writeFile(file, JSON.stringify({ strategy: "nonsense", taskPriority }));
+    await s.load();
+    const got = s.get();
+    expect(got.strategy).toBe("best_fit");
+    expect(got.taskPriority.code).toEqual(["claude", "mtcode"]);
+    expect(got.taskPriority.writing).toEqual(["codex"]);
+    expect(got.taskPriority.big).toHaveLength(20);
+    for (const k of ["Bad Tag", "x".repeat(41), "empty", "notalist"]) expect(Object.hasOwn(got.taskPriority, k)).toBe(false);
+    expect(Object.keys(got.taskPriority).length).toBeLessThanOrEqual(50);
+  });
+
+  it("survives a settings file that is not an object", async () => {
+    const { writeFile } = await import("node:fs/promises");
+    for (const body of ["null", "[1,2]", '"x"', '{"taskPriority": null}']) {
+      const { file, s } = await store();
+      await writeFile(file, body);
+      await s.load();
+      expect(s.get()).toMatchObject({ strategy: "best_fit", taskPriority: {} });
+    }
+  });
+});

@@ -1,4 +1,5 @@
-import { lstat, readdir, readFile, realpath } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { listProjects } from "../shared/paths.js";
 import { scrub } from "../shared/redact.js";
@@ -20,12 +21,30 @@ export interface Memory {
 
 interface Found {
   memory: Memory;
+  /** The resolved path to open, and the inode the scan saw there: a read never lands anywhere else. */
   file: string;
+  dev: number;
+  ino: number;
 }
 
 const MAX_FILE_BYTES = 1_000_000;
 const MAX_READ_CHARS = 100_000;
 const PROJECT_FILES = ["CLAUDE.md", "AGENTS.md", "GEMINI.md", "QWEN.md", ".github/copilot-instructions.md"];
+/** Home dirs a dotfile symlink may never lead into: keys and credentials. */
+const NEVER_FOLLOW_INTO = [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".netrc", ".git-credentials", ".config/gh", ".config/gcloud", ".config/muse-switchboard", ".local/share/mtcode/keys"];
+
+/** Read a listed file only if it is still the same regular file (dev and inode), never through a symlink, FIFO or device. */
+export async function readPinned(file: string, dev: number, ino: number): Promise<string> {
+  const fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile() || st.dev !== dev || st.ino !== ino) throw new Error(`memory file ${file} changed since it was listed`);
+    if (st.size > MAX_FILE_BYTES) throw new Error(`memory file ${file} grew past ${MAX_FILE_BYTES} bytes`);
+    return await fh.readFile("utf8");
+  } finally {
+    await fh.close();
+  }
+}
 
 export interface MemoryIndexOptions {
   home: string;
@@ -51,7 +70,7 @@ export class MemoryIndex {
       const hits: Found[] = [];
       for (const f of found) {
         // Match against the redacted text only: matching raw text would let a query guess a secret.
-        const text = scrub(await readFile(f.file, "utf8"), known);
+        const text = scrub(await readPinned(f.file, f.dev, f.ino).catch(() => ""), known);
         const hay = `${f.memory.title}\n${f.memory.description ?? ""}\n${text}`.toLowerCase();
         if (terms.every((t) => hay.includes(t))) hits.push({ ...f, memory: { ...f.memory, snippet: snippet(text, terms[0], known) } });
       }
@@ -67,7 +86,7 @@ export class MemoryIndex {
     const known = await this.known();
     const hit = MEMORY_SOURCES.includes(source) ? (await this.scan(source, known)).find((f) => f.memory.id === id) : undefined;
     if (!hit) throw new Error(`Memory ${id} not found (see list_memories)`);
-    const text = scrub(await readFile(hit.file, "utf8"), known);
+    const text = scrub(await readPinned(hit.file, hit.dev, hit.ino), known);
     return { ...hit.memory, content: text.slice(0, MAX_READ_CHARS), truncated: text.length > MAX_READ_CHARS };
   }
 
@@ -114,20 +133,36 @@ export class MemoryIndex {
   }
 }
 
-/** A regular file only: symlinks are never followed, so a repo cannot point a memory at a key file. */
+/**
+ * A regular file. In projects a symlink is never followed, so a repo cannot point a memory at a key file.
+ * In the home sources (~/.claude and the like) dotfile managers such as stow symlink these files, so a
+ * symlink is followed to a regular file the user owns, outside the credential dirs.
+ */
 async function memoryFile(source: MemorySource, base: string, rel: string, home: string, known: string[], project?: string): Promise<Found | null> {
   const file = path.join(base, rel);
-  const st = await lstat(file).catch(() => null);
-  if (!st?.isFile() || st.size > MAX_FILE_BYTES) return null;
-  // lstat checks only the last component: a symlinked directory (a repo's .github) must not lead outside.
+  const link = await lstat(file).catch(() => null);
+  if (!link) return null;
   const owner = source === "projects" && project ? path.join(base, project) : base;
-  const [realFile, realOwner] = await Promise.all([realpath(file).catch(() => ""), realpath(owner).catch(() => "")]);
-  if (!realFile || !realOwner || !realFile.startsWith(realOwner + path.sep)) return null;
-  const head = (await readFile(file, "utf8")).slice(0, 4000);
+  const [realFile, realOwner, realHome] = await Promise.all([realpath(file).catch(() => ""), realpath(owner).catch(() => ""), realpath(home).catch(() => home)]);
+  if (!realFile || !realOwner) return null;
+  const inside = realFile.startsWith(realOwner + path.sep);
+  if (source === "projects" || (link.isFile() && inside)) {
+    // lstat checks only the last component: a symlinked directory (a repo's .github) must not lead outside.
+    if (!link.isFile() || !inside) return null;
+  } else if (!followable(realFile, realHome, home)) {
+    return null;
+  }
+  const st = await stat(realFile).catch(() => null);
+  if (!st?.isFile() || st.size > MAX_FILE_BYTES) return null;
+  if (source !== "projects" && (link.isSymbolicLink() || !inside) && typeof process.getuid === "function" && st.uid !== process.getuid()) return null;
+  const head = (await readPinned(realFile, st.dev, st.ino).catch(() => null))?.slice(0, 4000);
+  if (head === undefined) return null;
   const front = frontmatter(head);
   const heading = /^#{1,3}\s+(.+)$/m.exec(head)?.[1]?.trim();
   return {
-    file,
+    file: realFile,
+    dev: st.dev,
+    ino: st.ino,
     memory: {
       id: `${source}:${rel}`,
       source,
@@ -139,6 +174,16 @@ async function memoryFile(source: MemorySource, base: string, rel: string, home:
       modifiedAt: st.mtime.toISOString(),
     },
   };
+}
+
+function followable(realFile: string, realHome: string, home: string): boolean {
+  for (const h of new Set([realHome, home])) {
+    for (const d of NEVER_FOLLOW_INTO) {
+      const dir = path.join(h, d);
+      if (realFile === dir || realFile.startsWith(dir + path.sep)) return false;
+    }
+  }
+  return true;
 }
 
 function frontmatter(text: string): { name?: string; description?: string } {

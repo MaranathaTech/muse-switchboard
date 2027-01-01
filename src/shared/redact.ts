@@ -25,6 +25,8 @@ const TOKENS = [
   /(?<![A-Za-z0-9])pypi-[A-Za-z0-9_-]{50,}/g,
   /(?<![A-Za-z0-9])sess-[A-Za-z0-9]{30,}/g,
   /(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_-]{28,38}(?![A-Za-z0-9_-])/g,
+  // Zoho OAuth refresh and access tokens.
+  /(?<![A-Za-z0-9])100[0-9]\.[0-9a-f]{32}\.[0-9a-f]{32}(?![0-9a-f])/g,
   /https?:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]+/g,
   /https?:\/\/(?:[a-z]+\.)?discord(?:app)?\.com\/api\/webhooks\/[0-9]+\/[A-Za-z0-9_-]+/g,
   // JWTs, including ones wrapped across lines.
@@ -46,6 +48,8 @@ const PASS_ASSIGNMENT =
   /(?<![A-Za-z0-9])((?:[A-Za-z0-9]+_)*(?:PASSWORD|PASSWD|PASSPHRASE|PASS)(?:_[A-Za-z0-9_]*)?)(\s*[=:]\s*)(?!\[redacted)(['"]?)([^\s'"]{4,})\3/gi;
 // A dotted identifier such as `items.length;` is code, not a secret.
 const CODE_EXPRESSION = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+[;,)\]]*$/;
+// So is a call such as `getToken()` or `vault.read(name);`.
+const CODE_CALL = /^[A-Za-z_$][\w$.]*\([\w$.,\s'"]*\)[;,)\]]*$/;
 // Config placeholders name a secret without holding one: {env:X}, ${X}, ${{ secrets.X }}, $X.
 const PLACEHOLDER = /^(\{env:|\$\{|\{\{|\$[A-Za-z_])/;
 /** A key that only says "auth" (AuthenticationSchemes, authMode) is as often a setting as a secret. */
@@ -63,6 +67,13 @@ const AWS_SECRET = /\b((?:aws[_ ]?)?secret(?:[_ ]?access)?(?:[_ ]?key)?\s*[:=]?\
 // "the password is stored in the keychain" is left alone.
 // The gap never crosses a sentence end (". ") or a line, so a later sentence is never taken as the value.
 const PROSE_PASSWORD = /\b(password|passphrase|passcode|pin)\b((?:(?![.!?]\s)[^\n]){0,40}?(?:\bis\b|[:=]))(\s*)(\S{4,})/gi;
+// Labels as people write them in notes: "**Password:** x", "| DB password | x |", "API token → x",
+// "the token is x", "access token `x`". Only values with a digit, so "**Password:** see 1Password" and
+// "the token is stored in the keychain" stay readable.
+const LABELED =
+  /(?<![A-Za-z0-9])((?:password|passphrase|passwd|passcode|secret|token|(?:api|access|private|secret|license)[ _-]?key)[A-Za-z0-9_]{0,40})(\s*(?:[*_]{1,2}\s*)?(?::|\||→|->|=|\bis\b|\bwas\b)?\s*(?:[*_]{1,2}\s*)?)(`?)([^\s`|]{8,})\3/gi;
+// A GitHub token wrapped across a line break (the whole-token rule only sees one line).
+const WRAPPED_GITHUB = /(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_)([A-Za-z0-9_]{6,})\r?\n([A-Za-z0-9_]{4,})/g;
 // user:password@host, where the password may itself contain "@": everything up to the last "@" before the path.
 const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)([^\s/]+)@(?=[^\s@/]+)/gi;
 
@@ -70,6 +81,7 @@ const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)([^\s/]+)@(?=[^\s@/]+)
 export function redactSecrets(text: string): string {
   let out = text;
   for (const re of TOKENS) out = out.replace(re, REDACTED);
+  out = out.replace(WRAPPED_GITHUB, (all, a: string, b: string) => ((a + b).length >= 30 ? REDACTED : all));
   return out
     .replace(JSON_SECRET, `$1${REDACTED}"`)
     .replace(SINGLE_QUOTED_SECRET, `$1${REDACTED}'`)
@@ -80,7 +92,7 @@ export function redactSecrets(text: string): string {
     .replace(AWS_SECRET, `$1${REDACTED}`)
     .replace(PASS_ASSIGNMENT, `$1$2${REDACTED}`)
     .replace(ASSIGNMENT, (all, key: string, sep: string, q: string, value: string) => {
-      if (CODE_EXPRESSION.test(value) || PLACEHOLDER.test(value)) return all;
+      if (CODE_EXPRESSION.test(value) || CODE_CALL.test(value) || PLACEHOLDER.test(value)) return all;
       // Under an auth-only key, redact only values that look like credentials (they carry a digit).
       if (AUTH_ONLY_KEY.test(key) && !STRONG_KEY.test(key) && !/\d/.test(value)) return all;
       return `${key}${sep}${REDACTED}`;
@@ -88,6 +100,12 @@ export function redactSecrets(text: string): string {
     .replace(URL_PASSWORD, `$1${REDACTED}@`)
     .replace(PROSE_PASSWORD, (all, word: string, gap: string, space: string, value: string) =>
       value.includes("[redacted") || !/[^A-Za-z]/.test(value.replace(/[.,;!?)]+$/, "")) ? all : `${word}${gap}${space}${REDACTED}`,
+    )
+    .replace(LABELED, (all, label: string, sep: string, q: string, value: string) =>
+      (!q && !/[:|=→]|->|\bis\b|\bwas\b/i.test(sep)) || value.includes("[redacted") || !/\d/.test(value) ||
+      CODE_EXPRESSION.test(value) || CODE_CALL.test(value) || PLACEHOLDER.test(value) || /^["'{(]/.test(value)
+        ? all
+        : `${label}${sep}${q}${REDACTED}${q}`,
     );
 }
 

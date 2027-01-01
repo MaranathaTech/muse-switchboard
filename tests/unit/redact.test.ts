@@ -128,3 +128,40 @@ describe("prose password rule", () => {
     expect(redactSecrets("My NAS password is Nas!Pass2026")).not.toContain("Nas!Pass2026");
   });
 });
+
+describe("markdown layouts in memories (round 17)", () => {
+  const hex = (n: number) => "0123456789abcdef".repeat(8).slice(0, n);
+  const cases: [string, string][] = [
+    ["- **Password:** Hunter2x9!", "Hunter2x9!"],
+    ["- **Token**: abc123DEF456ghi789", "abc123DEF456ghi789"],
+    ["- **API key:** `abc123DEF456ghi789jkl`", "abc123DEF456ghi789jkl"],
+    ["- __Client secret__: Qm9vX2sekret77", "Qm9vX2sekret77"],
+    ["| DB password | Xy7!pass99 |", "Xy7!pass99"],
+    ["| SWITCHBOARD_TOKEN | abcd1234efgh5678ijkl |", "abcd1234efgh5678ijkl"],
+    ["The Railway API token is 3f2a9c1e-1111-2222-3333-444455556666", "3f2a9c1e-1111-2222-3333-444455556666"],
+    [`Zoho refresh token is 1000.${hex(32)}.${hex(32)}`, `1000.${hex(32)}`],
+    [`stray 1000.${hex(32)}.${hex(32)} in a log`, `1000.${hex(32)}`],
+    ["access token `q1w2e3r4t5y6u7i8o9p0`", "q1w2e3r4t5y6u7i8o9p0"],
+    ["cloudflare api token → cf9Kx2mQ7vL4pR8sT1wZ", "cf9Kx2mQ7vL4pR8sT1wZ"],
+    ["auth token -> Zq8Wm3Nx7Ry2Tv5Ub1Lk", "Zq8Wm3Nx7Ry2Tv5Ub1Lk"],
+    ["the db password was Pg55!warehouse", "Pg55!warehouse"],
+    ["ghp_0123456789abcdefghijk\nlmnopqrstuvwxyzAB", "lmnopqrstuvwxyzAB"],
+    ["github_pat_11ABCDEFG0123456789abc\ndefghijklmnopqrstuvwxyz0123456789", "defghijklmnopqrstuvwxyz0123456789"],
+  ];
+  for (const [text, leak] of cases) it(`redacts ${JSON.stringify(text).slice(0, 50)}`, () => expect(redactSecrets(text)).not.toContain(leak));
+
+  it("leaves markdown notes and code readable", () => {
+    for (const text of [
+      "the token is stored in the keychain",
+      "| key | description |",
+      "| Token | Where it lives |",
+      "**Password:** see 1Password",
+      "- **Token:** in the vault",
+      "api key rotation is monthly",
+      "The API key is in Railway's variables.",
+      "const token = getToken()",
+      "The access token → expires hourly",
+      "ghp_ tokens start with that prefix\nand are 40 characters",
+    ]) expect(redactSecrets(text), text).toBe(text);
+  });
+});

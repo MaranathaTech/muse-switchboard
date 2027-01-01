@@ -191,7 +191,7 @@ export class Ledger {
       this.entries = new Map(keep);
     }
     const body = JSON.stringify({ version: 1, entries: Object.fromEntries(this.entries) });
-    await mkdir(path.dirname(this.opts.file), { recursive: true });
+    await mkdir(path.dirname(this.opts.file), { recursive: true, mode: 0o700 });
     const tmp = `${this.opts.file}.${process.pid}.${++tmpCounter}.tmp`;
     await writeFile(tmp, body, { mode: 0o600 });
     await rename(tmp, this.opts.file);

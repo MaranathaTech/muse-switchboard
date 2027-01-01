@@ -135,3 +135,76 @@ describe("memories and known secrets", () => {
     expect(memories.some((x) => x.id === "projects:linky/CLAUDE.md")).toBe(true);
   });
 });
+
+describe("pinned reads (round 17)", () => {
+  it("refuses a file swapped for a symlink, another file or a FIFO after it was listed", async () => {
+    const { readPinned } = await import("../../src/memories/memories.js");
+    const { lstat, rename, rm } = await import("node:fs/promises");
+    const { execFileSync } = await import("node:child_process");
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), "sb-pin-")));
+    const file = path.join(dir, "CLAUDE.md");
+    await put(file, "# listed\n");
+    await put(path.join(dir, "outside.txt"), "outside secret\n");
+    const st = await lstat(file);
+    expect(await readPinned(file, st.dev, st.ino)).toBe("# listed\n");
+
+    await rm(file);
+    await symlink(path.join(dir, "outside.txt"), file);
+    await expect(readPinned(file, st.dev, st.ino)).rejects.toThrow();
+
+    await rm(file);
+    await put(path.join(dir, "other.md"), "# other\n");
+    await rename(path.join(dir, "other.md"), file);
+    await expect(readPinned(file, st.dev, st.ino)).rejects.toThrow(/changed/);
+
+    await rm(file);
+    execFileSync("mkfifo", [file]);
+    await expect(readPinned(file, st.dev, st.ino)).rejects.toThrow();
+  });
+});
+
+describe("dotfile symlinks for home sources (round 17)", () => {
+  let h: string;
+  let work: string;
+  beforeAll(async () => {
+    const base = await realpath(await mkdtemp(path.join(os.tmpdir(), "sb-dot-")));
+    h = path.join(base, "home");
+    work = path.join(base, "work");
+    await put(path.join(base, "dotfiles/codex/AGENTS.md"), "# Stowed codex rules\n");
+    await put(path.join(base, "dotfiles/claude/CLAUDE.md"), "# Stowed claude rules\n");
+    await put(path.join(h, ".ssh/id_x"), "-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----\n");
+    await put(path.join(h, ".config/muse-switchboard/env"), "SWITCHBOARD_TOKEN=x\n");
+    await mkdir(path.join(h, ".codex"), { recursive: true });
+    await symlink(path.join(base, "dotfiles/codex/AGENTS.md"), path.join(h, ".codex/AGENTS.md"));
+    // stow folds a whole directory into one symlink.
+    await symlink(path.join(base, "dotfiles/claude"), path.join(h, ".claude"));
+    await mkdir(path.join(h, ".gemini"), { recursive: true });
+    await symlink(path.join(h, ".ssh/id_x"), path.join(h, ".gemini/GEMINI.md"));
+    await mkdir(path.join(h, ".qwen"), { recursive: true });
+    await symlink(path.join(h, ".config/muse-switchboard/env"), path.join(h, ".qwen/QWEN.md"));
+    await put(path.join(base, "dotfiles/proj/CLAUDE.md"), "# not a project file\n");
+    await mkdir(path.join(work, "app"), { recursive: true });
+    await put(path.join(work, "app/AGENTS.md"), "Use pnpm.\n");
+    await symlink(path.join(base, "dotfiles/proj/CLAUDE.md"), path.join(work, "app/CLAUDE.md"));
+  });
+  const idx = () => new MemoryIndex({ home: h, roots: [work], sources: "all" });
+
+  it("follows a stow-style symlink (file or folded dir) to a file the user owns", async () => {
+    const ids = (await idx().list({})).memories.map((m) => m.id);
+    expect(ids).toContain("codex:AGENTS.md");
+    expect(ids).toContain("claude:CLAUDE.md");
+    expect((await idx().read("codex:AGENTS.md")).content).toContain("Stowed codex rules");
+  });
+
+  it("never follows one into ~/.ssh or the switchboard's own config", async () => {
+    const ids = (await idx().list({})).memories.map((m) => m.id);
+    expect(ids).not.toContain("gemini:GEMINI.md");
+    expect(ids).not.toContain("qwen:QWEN.md");
+  });
+
+  it("still never follows a symlink inside a project", async () => {
+    const ids = (await idx().list({})).memories.map((m) => m.id);
+    expect(ids).toContain("projects:app/AGENTS.md");
+    expect(ids).not.toContain("projects:app/CLAUDE.md");
+  });
+});

@@ -1,4 +1,4 @@
-import { mkdir, readFile } from "node:fs/promises";
+import { chmod, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { AppConfig } from "./config.js";
 import { Ledger } from "./ledger/ledger.js";
@@ -54,6 +54,8 @@ export interface App {
 }
 
 export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvoker(config.stateDir)): Promise<App> {
+  await privateDir(config.stateDir);
+  await privateDir(path.join(config.stateDir, "isolated-config"));
   const ledger = new Ledger({ file: path.join(config.stateDir, "ledger.json") });
   await ledger.load();
   const settings = new SettingsStore(path.join(config.stateDir, "settings.json"), { strategy: config.strategy, taskPriority: config.taskPriority });
@@ -107,4 +109,10 @@ export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvo
   const memories = new MemoryIndex({ home: config.home, roots: config.roots, sources: config.memorySources, knownSecrets });
   const switchboard = new Switchboard({ ...config, scratchDir }, catalog, ledger, router, settings, tasks, memories, updater, fleet);
   return { switchboard, catalog, ledger, router, fleet, updater, tasks };
+}
+
+/** The state dir holds tasks, memories' digests and provider config: only this user may list or read it. */
+async function privateDir(dir: string): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await chmod(dir, 0o700);
 }

@@ -8,6 +8,8 @@
 # Progress and the result go to <state dir>/update-status.json. Exit 3: another updater holds the lock.
 # Must stay compatible with macOS's bash 3.2 (no flock, no coreutils timeout).
 set -uo pipefail
+# Backups, logs and status hold the checkout and its state: private to this user.
+umask 077
 
 # git replaces this file mid-run; bash reads scripts lazily, so run from a private copy.
 if [[ -z "${SB_SELF_COPY:-}" ]]; then

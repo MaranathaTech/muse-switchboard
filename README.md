@@ -412,11 +412,17 @@ projects. With `SWITCHBOARD_MEMORIES` set, Muse can read that through `list_memo
 | `projects` | `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `QWEN.md` and `.github/copilot-instructions.md` in each project under `ALLOWED_ROOTS` |
 
 - Muse reads on demand; nothing is sent until it asks.
-- Secrets (API keys, tokens, private keys, `PASSWORD=` style values, URL passwords) are redacted.
-- Only regular files are read, and a memory's real path must stay inside its project or source
-  folder. Symlinks are never followed, including symlinked folders such as a repo's `.github`, so a
-  cloned repo cannot point its `CLAUDE.md` at a key file. A hardlink can't be told apart from a
-  regular file, but only someone with an account on this machine can create one.
+- Secrets (API keys, tokens, private keys, `PASSWORD=` style values, URL passwords, and labels as
+  notes write them, such as `**Password:** x` or `| DB password | x |`) are redacted. Only values
+  with a digit are taken from note-style labels, so "see 1Password" stays readable.
+- In projects, only regular files are read, and a memory's real path must stay inside its project.
+  Symlinks are never followed there, including symlinked folders such as a repo's `.github`, so a
+  cloned repo cannot point its `CLAUDE.md` at a key file. In the home sources (`~/.claude`,
+  `~/.codex` and the like) a dotfile symlink (stow, chezmoi) is followed to a regular file you own,
+  never into `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, `~/.config/muse-switchboard` or other
+  credential folders. Each read checks it is still the file the scan listed (same inode, no symlink,
+  FIFO or device swapped in). A hardlink can't be told apart from a regular file, but only someone
+  with an account on this machine can create one.
 - The switchboard's own token and every fleet token are removed from memories verbatim, on top of
   the pattern-based redaction.
 - Muse runs on Meta's servers, so shared memories leave this machine. They are already sent to

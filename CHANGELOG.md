@@ -7,6 +7,18 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Security
+- Memories and state files (hardening round 17):
+  - Notes-style secrets are redacted: bold or table labels (`**Password:** x`, `| DB password | x |`),
+    `→`/`->` and "is"/"was" (`the API token is x`), backtick-quoted values, multiword labels (access
+    token, client secret) and Zoho tokens. A GitHub token wrapped across a line break is caught.
+    Note-style labels only take values with a digit, so "see 1Password" stays readable; a live scan
+    of 406 real memories found no new redactions.
+  - Memory reads are pinned to the file the scan listed (same inode, opened without following
+    symlinks or blocking on a FIFO), so a file swapped between list and read is refused.
+  - The state dir and `isolated-config` are created 0700 and tightened at startup,
+    `update-status.json` is 0600, and `self-update.sh` runs with `umask 077`.
+  - A hand-edited `settings.json` is held to `set_routing`'s rules on load (valid tags and provider
+    ids, 20 providers a task, 50 tasks); other entries are dropped with a warning.
 - HTTP front door (hardening round 15):
   - Logs record the request path only, never the query string, so a token put in a URL is not
     written to the log. 401s no longer get their own warn line: a flood logs at most 60 request
@@ -29,6 +41,13 @@ All notable changes to this project are documented here. The format follows
   openrouter providers always run the kit headless.
 
 ### Fixed
+- A fleet.json that is not valid JSON or fails validation no longer stops the service at startup
+  (it restarted every 5 seconds), and its contents, worker tokens included, are never printed: the
+  error gives only the position. The fleet keeps the last good workers, or none. A remote-task
+  journal with `null` entries no longer stops startup either.
+- Dotfile managers: a home-source memory file (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`) that is a
+  symlink, or sits in a symlinked folder, is listed again when it leads to a regular file you own
+  outside the credential folders. Project memories still never follow symlinks.
 - Fleet (hardening round 11, found with live hub and worker processes):
   - `list_projects` no longer loops forever between two hubs that list each other; calls from a hub
     carry a hop header and ask workers for their own projects only.

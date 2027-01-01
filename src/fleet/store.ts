@@ -45,7 +45,15 @@ export async function readFleet(file: string): Promise<PeerConfig[]> {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw err;
   }
-  const parsed = fleetSchema.safeParse(JSON.parse(raw));
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch (err) {
+    // Never the message's excerpt of the file: it holds the workers' tokens.
+    const at = /position (\d+)/.exec(String(err))?.[1];
+    throw new Error(`fleet file ${file} is not valid JSON${at ? ` (position ${at})` : ""}`);
+  }
+  const parsed = fleetSchema.safeParse(json);
   if (!parsed.success) throw new Error(`Invalid fleet file ${file}: ${z.prettifyError(parsed.error)}`);
   return parsed.data;
 }

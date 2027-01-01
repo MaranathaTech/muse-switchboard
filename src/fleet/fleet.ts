@@ -140,6 +140,7 @@ export class Fleet {
   private readonly remoteTasks = new Map<symbol, { caller: PeerCaller; taskId: string; peer: string }>();
   private readonly now: () => number;
   private refreshing?: Promise<void>;
+  private lastGoodPeers: PeerConfig[] = [];
   private journalWrite: Promise<void> = Promise.resolve();
 
   constructor(private readonly opts: FleetOptions) {
@@ -157,7 +158,15 @@ export class Fleet {
   }
 
   private async doRefresh(): Promise<void> {
-    const peers = await this.opts.peers();
+    let peers: PeerConfig[];
+    try {
+      peers = await this.opts.peers();
+      this.lastGoodPeers = peers;
+    } catch (err) {
+      // A bad fleet file keeps the workers last read from a good one (none at startup).
+      peers = this.lastGoodPeers;
+      log.warn("fleet file unreadable; keeping the last good fleet", { error: (err as Error).message.split("\n")[0].slice(0, 300), peers: peers.length });
+    }
     const names = new Set(peers.map((p) => p.name));
     for (const name of [...this.states.keys()]) if (!names.has(name)) this.states.delete(name);
     await Promise.all(
@@ -323,7 +332,7 @@ export class Fleet {
     if (!file) return Promise.resolve();
     const entries = [...this.remoteTasks.values()].map(({ peer, taskId }) => ({ peer, taskId }));
     this.journalWrite = this.journalWrite.then(async () => {
-      await mkdir(path.dirname(file), { recursive: true });
+      await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
       const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
       await writeFile(tmp, JSON.stringify(entries), { mode: 0o600 });
       await rename(tmp, file);
@@ -337,8 +346,8 @@ export class Fleet {
     if (!file) return;
     let entries: { peer?: unknown; taskId?: unknown }[] = [];
     try {
-      const parsed = JSON.parse(await readFile(file, "utf8"));
-      if (Array.isArray(parsed)) entries = parsed;
+      const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
+      if (Array.isArray(parsed)) entries = parsed.filter((e): e is { peer?: unknown; taskId?: unknown } => !!e && typeof e === "object" && !Array.isArray(e));
     } catch {
       return;
     }
