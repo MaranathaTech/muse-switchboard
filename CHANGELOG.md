@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- The README and `package.json` (`os`) state that only Linux and macOS are supported for now.
 - `setup.sh` installs everything unless told not to: Node.js 22 (checksum-verified, no sudo), git,
   Tailscale, the GitHub CLI, every AI tool without asking, and the mtcode kit. Opt out with
   `--no-ai-tools`, `--skip-tools=`, `--no-mtcode` or `--no-deps`. It also offers the GitHub CLI

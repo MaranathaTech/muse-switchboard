@@ -4,6 +4,10 @@
   "description": "MCP hub that lets Meta Muse orchestrate every AI CLI you are signed into (Claude Code, Codex, Gemini, Qwen, Copilot, opencode free models, Ollama) with quota-aware failover and no API keys",
   "type": "module",
   "license": "MIT",
+  "os": [
+    "linux",
+    "darwin"
+  ],
   "private": true,
   "engines": {
     "node": ">=22"

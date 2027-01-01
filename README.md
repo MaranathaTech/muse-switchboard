@@ -7,6 +7,9 @@ Ollama models. It uses **the free and subscription tiers of accounts you sign in
 keys**. The one exception is opt-in: mtcode bills its own keys per token, and the switchboard never
 sees them.
 
+**Platforms: Linux and macOS only, for now.** Windows, including WSL, is not supported; the
+installer stops on anything else.
+
 ```
  Meta Muse (cloud VM on your tailnet)
       │  MCP over HTTPS, bearer token

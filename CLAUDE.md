@@ -103,7 +103,7 @@ node dist/cli.js probe       # costs one request per installed provider
   Never call real provider CLIs from tests.
 - When a vendor changes CLI flags, update `builtins.ts` and the README provider list together.
 - Log with `shared/logger.ts` (JSON lines on stderr). Never log prompts, tokens or full CLI output.
-- **Linux and macOS are both supported.** Scripts must run under macOS's bash 3.2: no
+- **Only Linux and macOS are supported** (Windows and WSL deliberately are not, for now). Scripts must run under macOS's bash 3.2: no
   associative arrays, no `mapfile`, no `${x,,}`, no `sed -i`, and never expand an empty array
   under `set -u`. Use node, not python3, for JSON in scripts. Tests must not assume real paths
   under `os.tmpdir()`, because macOS symlinks `/var` to `/private/var`; call `realpath` on them.
