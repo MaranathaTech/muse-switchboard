@@ -7,6 +7,24 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- Fleet (hardening round 11, found with live hub and worker processes):
+  - `list_projects` no longer loops forever between two hubs that list each other; calls from a hub
+    carry a hop header and ask workers for their own projects only.
+  - `list_projects` names a worker by its fleet name, so `delegate machine` works with what it
+    shows. Default machine names drop `.local` and use the short hostname, as `setup.sh --worker` does.
+  - A dropped connection while polling a worker is retried for about two minutes instead of
+    canceling a healthy task.
+  - The hub no longer times remote attempts out (a busy worker queueing the task benched the lane
+    for 30 minutes); the task timeout still applies.
+  - The hub's task limit grows with the usable workers' limits, so it no longer caps the fleet.
+  - Peer responses are capped at 16 MB; a slow peer no longer hides healthy ones (each peer updates
+    on its own, one refresh at a time, 15 s status timeout).
+  - Remote tasks are journaled and canceled after a hub crash; the worker's retry hint reaches the
+    hub's cooldown; a newer worker's unknown modes or fields no longer take it offline; fleet URLs
+    need https except for loopback and Tailscale addresses; a poll that already has the outcome
+    returns at once.
+
+### Fixed
 - Redaction keeps memories readable: config placeholders (`{env:X}`, `${X}`) and auth-named settings
   without a digit (`AuthenticationSchemes = …`, `Auth: cookie session`) are left alone, and the prose
   password rule no longer reaches into the next sentence. Credential-looking values are still redacted.

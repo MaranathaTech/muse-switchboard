@@ -2,11 +2,14 @@ import { mkdtemp, readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { Fleet, type PeerCaller } from "../../src/fleet/fleet.js";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { writeFile } from "node:fs/promises";
+import { cappedFetch, Fleet, type PeerCaller } from "../../src/fleet/fleet.js";
 import { readFleet, writeFleet, type PeerConfig } from "../../src/fleet/store.js";
 
 const TOKEN = "t".repeat(40);
-const peer = (over: Partial<PeerConfig> = {}): PeerConfig => ({ name: "mac", url: "http://mac:8790/mcp", token: TOKEN, ...over });
+const peer = (over: Partial<PeerConfig> = {}): PeerConfig => ({ name: "mac", url: "http://mac.tail1234.ts.net:8790/mcp", token: TOKEN, ...over });
 
 function status(over: { running?: number; max?: number; browsers?: string[] } = {}) {
   return {
@@ -37,7 +40,7 @@ function fakePeer(reply: (name: string, args: Record<string, unknown>) => { isEr
 
 async function fleetWith(reply: Parameters<typeof fakePeer>[0], peers: PeerConfig[] = [peer()], now = () => Date.now(), local = ["claude", "ollama"]) {
   const p = fakePeer(reply);
-  const fleet = new Fleet({ peers: async () => peers, client: () => p.caller, now, pollWaitSeconds: 1, minPollMs: 0, localProviders: () => new Set(local) });
+  const fleet = new Fleet({ peers: async () => peers, client: () => p.caller, now, pollWaitSeconds: 1, minPollMs: 0, pollRetryMs: 1, localProviders: () => new Set(local) });
   await fleet.refresh();
   return { fleet, calls: p.calls };
 }
@@ -283,5 +286,125 @@ describe("fleet round 5 hardening", () => {
     expect(await bad.fleet.invoke(bad.fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, signal())).not.toHaveProperty("sessionId");
     const good = await (await reply("ses_123-abc")());
     expect(await good.fleet.invoke(good.fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, signal())).toMatchObject({ sessionId: "ses_123-abc" });
+  });
+});
+
+describe("fleet round 11", () => {
+  const signal = () => new AbortController().signal;
+
+  it("asks workers for their own projects only, under the fleet's name for them, without their fleet", async () => {
+    const { fleet, calls } = await fleetWith((name) =>
+      name === "switchboard_providers"
+        ? { body: status() }
+        : { body: { machine: "worker-self-name", roots: ["/w"], projects: [{ name: "p", path: "/w/p" }], fleet: [{ machine: "loop" }] } },
+    );
+    const [p] = await fleet.projects();
+    expect(p).toMatchObject({ machine: "mac", projects: [{ name: "p" }] });
+    expect(p).not.toHaveProperty("fleet");
+    expect(calls.find((c) => c.name === "list_projects")?.args).toEqual({ local_only: true });
+  });
+
+  it("retries a dropped get_task instead of canceling a healthy remote task", async () => {
+    let polls = 0;
+    const p = fakePeer((name) => {
+      if (name === "switchboard_providers") return { body: status() };
+      if (name === "ask") return { body: { task_id: "t1", status: "running" } };
+      if (name === "get_task") { polls++; if (polls === 1) throw new Error("fetch failed"); return { body: { id: "t1", status: "succeeded", outcome: { ok: true, text: "done" } } }; }
+      return { body: {} };
+    });
+    const fleet = new Fleet({ peers: async () => [peer()], client: () => p.caller, pollWaitSeconds: 1, minPollMs: 0, pollRetryMs: 10, localProviders: () => new Set(["claude"]) });
+    await fleet.refresh();
+    expect(await fleet.invoke(fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, signal())).toMatchObject({ ok: true, text: "done" });
+    expect(p.calls.some((c) => c.name === "cancel_task")).toBe(false);
+  });
+
+  it("passes the worker's retry hint on to the hub's cooldown", async () => {
+    const { fleet } = await fleetWith((name) =>
+      name === "switchboard_providers" ? { body: status() } : { body: { status: "failed", outcome: { ok: false, error: "429", retryAfterMs: 30_000, attempts: [{ lane: "claude", outcome: "quota" }] } } },
+    );
+    expect(await fleet.invoke(fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, signal())).toMatchObject({ ok: false, failure: "quota", retryAfterMs: 30_000 });
+  });
+
+  it("keeps a newer worker usable: unknown modes and fields are ignored, one bad provider is dropped", async () => {
+    const s = status() as { providers: Record<string, unknown>[] };
+    s.providers[0] = { ...s.providers[0], modes: ["ask", "plan"], futureField: 1, browsers: { chrome: ["ask"], firefox: ["ask"] } };
+    s.providers.push({ id: "broken", readyNow: true });
+    const { fleet } = await fleetWith(() => ({ body: s }));
+    const lanes = fleet.lanes();
+    expect(lanes.map((l) => l.key)).toContain("claude@mac");
+    expect(Object.keys(lanes.find((l) => l.key === "claude@mac")!.provider.modes)).toEqual(["ask"]);
+    expect(fleet.statuses()[0].online).toBe(true);
+  });
+
+  it("does not let a stalled peer hide a healthy one, and never overlaps refreshes", async () => {
+    let stalledCalls = 0;
+    const healthy = fakePeer(() => ({ body: status() }));
+    const stalled: PeerCaller = { call: () => { stalledCalls++; return new Promise(() => {}); } };
+    const peers = [peer({ name: "slow" }), peer({ name: "mac" })];
+    const fleet = new Fleet({ peers: async () => peers, client: (p) => (p.name === "slow" ? stalled : healthy.caller), statusTimeoutMs: 200, localProviders: () => new Set(["claude"]) });
+    const first = fleet.refresh();
+    const second = fleet.refresh();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(fleet.lanes().some((l) => l.peer === "mac")).toBe(true);
+    await Promise.all([first, second]);
+    expect(stalledCalls).toBe(1);
+    expect(fleet.statuses().find((s) => s.name === "slow")).toMatchObject({ online: false, error: expect.stringMatching(/timed out/) });
+  });
+
+  it("returns at once when a poll already carries the outcome", async () => {
+    const p = fakePeer((name) => {
+      if (name === "switchboard_providers") return { body: status() };
+      if (name === "ask") return { body: { task_id: "t2", status: "running" } };
+      return { body: { id: "t2", status: "succeeded", outcome: { ok: true, text: "x" } } };
+    });
+    const fleet = new Fleet({ peers: async () => [peer()], client: () => p.caller, pollWaitSeconds: 1, minPollMs: 800, localProviders: () => new Set(["claude"]) });
+    await fleet.refresh();
+    const started = Date.now();
+    await fleet.invoke(fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, signal());
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it("journals remote tasks, and cancels ones left over from a crash", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "sb-journal-"));
+    const journal = path.join(dir, "remote-tasks.json");
+    await writeFile(journal, JSON.stringify([{ peer: "mac", taskId: "orphan-1" }]));
+    let seenDuring: unknown;
+    const p = fakePeer((name) => {
+      if (name === "switchboard_providers") return { body: status() };
+      if (name === "ask") return { body: { task_id: "t3", status: "running" } };
+      if (name === "get_task") return { body: { id: "t3", status: "succeeded", outcome: { ok: true, text: "y" } } };
+      return { body: {} };
+    });
+    const fleet = new Fleet({ peers: async () => [peer()], client: () => p.caller, pollWaitSeconds: 1, minPollMs: 0, journalFile: journal, localProviders: () => new Set(["claude"]) });
+    await fleet.refresh();
+    await fleet.recoverOrphans();
+    expect(p.calls).toContainEqual({ name: "cancel_task", args: { task_id: "orphan-1" } });
+    const origCall = p.caller.call;
+    p.caller.call = async (n, a, s) => { if (n === "get_task") seenDuring = JSON.parse(await readFile(journal, "utf8")); return origCall(n, a, s); };
+    await fleet.invoke(fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, signal());
+    expect(seenDuring).toEqual([{ peer: "mac", taskId: "t3" }]);
+    expect(JSON.parse(await readFile(journal, "utf8"))).toEqual([]);
+  });
+
+  it("aborts a peer response larger than the cap", async () => {
+    const server = createServer((_req, res) => res.end("x".repeat(4096)));
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+      await expect((await cappedFetch(1024)(url)).text()).rejects.toThrow(/larger than/);
+      expect(await (await cappedFetch(10_000)(url)).text()).toHaveLength(4096);
+    } finally {
+      server.close();
+    }
+  });
+});
+
+describe("fleet urls", () => {
+  it("allows plain http only for loopback and tailnet addresses", async () => {
+    const file = path.join(await mkdtemp(path.join(os.tmpdir(), "sb-fleet-")), "fleet.json");
+    for (const url of ["http://127.0.0.1:8790/mcp", "http://localhost:8790/mcp", "http://mini.tail9.ts.net:8790/mcp", "http://100.101.12.2:8790/mcp", "https://anything.example.com/mcp"])
+      await expect(writeFleet(file, [peer({ url })]), url).resolves.toBeUndefined();
+    for (const url of ["http://192.168.1.20:8790/mcp", "http://example.com/mcp", "http://100.200.1.1/mcp"])
+      await expect(writeFleet(file, [peer({ url })]), url).rejects.toThrow(/https/);
   });
 });

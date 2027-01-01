@@ -16,8 +16,9 @@ Status of muse-switchboard as of 2026-12-31.
 - Config file overrides and custom providers.
 - `openrouter` provider: 12 free models discovered here; a probe answered through the kit.
 - Per-model fit scores from model size and `modelQuality` globs.
-- Fleet hub (workers, `machine`, fleet-wide projects and providers, shared quotas): tested with two
-  real switchboards in one test process. Not yet run across two physical machines.
+- Fleet hub (workers, `machine`, fleet-wide projects and providers, shared quotas, hub capacity that
+  grows with workers, crash recovery of remote tasks): tested with two and three real switchboard
+  processes on one machine (round 11). Not yet run across two physical machines.
 - Browsing (`browser: headless|chrome`): both answered live, through mtcode (headless) and Claude in
   Chrome. The kit's `chrome_*` path is configured but not yet run through the switchboard.
 - `setup.sh` installs dependencies and all AI tools by default: the Node install and opt-out helpers

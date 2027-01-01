@@ -5,6 +5,7 @@ import { bearerToken, tokensEqual } from "../shared/auth.js";
 import { HttpError, readJsonBody, sendJson } from "../shared/http.js";
 import { log } from "../shared/logger.js";
 import { VERSION } from "../shared/version.js";
+import { HOP_HEADER } from "../fleet/fleet.js";
 import { buildMcpServer } from "./tools.js";
 
 export interface HttpOptions {
@@ -44,7 +45,8 @@ export function createHttpServer(sb: Switchboard, opts: HttpOptions): Server {
     const rpc = rpcOf(body);
     if (rpc) rpcs.set(res, rpc);
     // Stateless mode: a fresh server and transport per request keeps requests fully isolated.
-    const server = buildMcpServer(sb, opts.maxPromptChars);
+    // A call from a fleet hub never fans out to this switchboard's own fleet (no A -> B -> A loops).
+    const server = buildMcpServer(sb, opts.maxPromptChars, { fromHub: req.headers[HOP_HEADER] !== undefined });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();

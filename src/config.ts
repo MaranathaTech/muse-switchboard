@@ -196,6 +196,15 @@ function parseBrowsers(value: string | undefined): Browser[] {
   return ids as Browser[];
 }
 
+function sanitizeName(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
+}
+
+/** The machine's fleet name: short hostname, lowercase, ".local" dropped. setup.sh --worker uses the same rule. */
+export function defaultMachineName(hostname: string): string {
+  return sanitizeName(hostname.replace(/\.local$/i, "").split(".")[0]);
+}
+
 export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<AppConfig> {
   const routing = await loadProviderConfig(env);
   const roots = listEnv(env, "ALLOWED_ROOTS");
@@ -213,7 +222,7 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
     autoUpdate: env.SWITCHBOARD_AUTO_UPDATE !== "0",
     browsers: parseBrowsers(env.SWITCHBOARD_BROWSER),
     fleetFile: fleetFile(env),
-    machineName: (env.SWITCHBOARD_MACHINE_NAME || os.hostname()).toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 40),
+    machineName: env.SWITCHBOARD_MACHINE_NAME ? sanitizeName(env.SWITCHBOARD_MACHINE_NAME) : defaultMachineName(os.hostname()),
     maxConcurrent: intEnv(env, "MAX_CONCURRENT_TASKS", 4, 1),
     askTimeoutMs: intEnv(env, "ASK_TIMEOUT_SECONDS", 300, 1) * 1000,
     attemptTimeoutMs: intEnv(env, "ATTEMPT_TIMEOUT_SECONDS", 90, 1) * 1000,

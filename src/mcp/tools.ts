@@ -66,7 +66,7 @@ function guard<A>(fn: (args: A) => Promise<CallToolResult>) {
   };
 }
 
-export function buildMcpServer(sb: Switchboard, maxPromptChars: number): McpServer {
+export function buildMcpServer(sb: Switchboard, maxPromptChars: number, ctx: { fromHub?: boolean } = {}): McpServer {
   const server = new McpServer(
     { name: "muse-switchboard", version: VERSION },
     { instructions: SERVER_INSTRUCTIONS },
@@ -254,9 +254,9 @@ export function buildMcpServer(sb: Switchboard, maxPromptChars: number): McpServ
     {
       title: "List projects",
       description: "Projects delegate can work in: this machine's, and under fleet, each worker machine's (pass that name as machine).",
-      inputSchema: {},
+      inputSchema: { local_only: z.boolean().optional().describe("Only this machine's projects, without the fleet") },
     },
-    async () => json(await sb.projects()),
+    async (a) => json(await sb.projects(!!a.local_only || !!ctx.fromHub)),
   );
 
   server.registerTool(

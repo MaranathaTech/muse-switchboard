@@ -69,6 +69,8 @@ export interface RouteResult {
   durationMs: number;
   attempts: AttemptLog[];
   error?: string;
+  /** The last failed attempt's retry hint, so a hub in front of this switchboard cools the right time. */
+  retryAfterMs?: number;
 }
 
 export type Invoke = (lane: Lane, req: RouteRequest, signal: AbortSignal) => Promise<AttemptResult>;
@@ -233,6 +235,7 @@ export class Router {
     }
     return done({
       ok: false,
+      ...(last?.retryAfterMs ? { retryAfterMs: last.retryAfterMs } : {}),
       error: `All ${attempts.length} attempts failed: ${attempts.map((a) => `${a.lane} (${a.outcome})`).join(", ")}`,
     });
   }
@@ -254,7 +257,9 @@ export class Router {
 
   private async timedAttempt(lane: Lane, req: RouteRequest, signal: AbortSignal): Promise<AttemptResult> {
     // Browsing takes longer than a plain answer; the task's own timeout still applies.
-    const limit = req.browser ? undefined : this.opts.attemptTimeoutMs?.[req.mode];
+    // A fleet worker may be queueing the task behind its own work: the hub never times a remote attempt
+    // out (that would bench the lane for 30 minutes); the task's own timeout still applies.
+    const limit = req.browser || lane.peer ? undefined : this.opts.attemptTimeoutMs?.[req.mode];
     if (!limit) return this.opts.invoke(lane, req, signal);
     const result = await this.opts.invoke(lane, req, AbortSignal.any([signal, AbortSignal.timeout(limit)]));
     if (!result.ok && result.failure === "aborted" && !signal.aborted) {

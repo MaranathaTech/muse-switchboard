@@ -92,7 +92,8 @@ export class TaskStore {
 
   constructor(
     private readonly opts: {
-      maxConcurrent: number;
+      /** A number, or a function read on every scheduling pass (so fleet capacity can raise it). */
+      maxConcurrent: number | (() => number);
       maxHistory: number;
       maxQueued?: number;
       abortGraceMs?: number;
@@ -320,8 +321,14 @@ export class TaskStore {
     return this.get(id);
   }
 
+  /** Start queued tasks the current limit allows (after fleet capacity changed). */
+  kick(): void {
+    this.pump();
+  }
+
   private pump(): void {
-    while (this.running < this.opts.maxConcurrent && this.queue.length > 0) {
+    const limit = typeof this.opts.maxConcurrent === "function" ? this.opts.maxConcurrent() : this.opts.maxConcurrent;
+    while (this.running < limit && this.queue.length > 0) {
       void this.start(this.tasks.get(this.queue.shift()!)!);
     }
   }

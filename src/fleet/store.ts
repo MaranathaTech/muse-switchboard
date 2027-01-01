@@ -3,9 +3,28 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 
+/** Plain http sends the worker's token unencrypted: only loopback and Tailscale (already encrypted) may use it. */
+function plainHttpAllowed(url: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (u.protocol === "https:") return true;
+  if (u.protocol !== "http:") return false;
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host === "localhost" || host === "::1" || /^127\./.test(host) || host.endsWith(".ts.net")) return true;
+  const m = /^100\.(\d+)\.\d+\.\d+$/.exec(host);
+  return !!m && Number(m[1]) >= 64 && Number(m[1]) <= 127;
+}
+
 const peerSchema = z.object({
   name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "name: lowercase letters, digits and dashes"),
-  url: z.string().regex(/^https?:\/\/\S+$/, "url: an http(s) URL ending in /mcp"),
+  url: z
+    .string()
+    .regex(/^https?:\/\/\S+$/, "url: an http(s) URL ending in /mcp")
+    .refine(plainHttpAllowed, "url: use https, or plain http only for loopback or tailnet addresses (127.x, localhost, *.ts.net, 100.64.0.0/10)"),
   token: z.string().min(32, "token: at least 32 characters (the worker's SWITCHBOARD_TOKEN)"),
   /** The worker is signed in to different accounts, so its quotas are its own. */
   separateAccounts: z.boolean().optional(),

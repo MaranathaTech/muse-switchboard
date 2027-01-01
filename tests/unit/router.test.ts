@@ -398,3 +398,26 @@ describe("progress reports", () => {
     expect(events).toEqual(["trying", "waiting-for-slot", "trying"]);
   });
 });
+
+describe("fleet lanes and timing", () => {
+  it("never times a remote lane out on the hub: the worker may be queueing, and the task timeout still applies", async () => {
+    const remote: Lane = { ...laneFor(spec("w@mini", { priority: 1 })), peer: "mini" };
+    let t = Date.parse("2026-12-31T10:00:00Z");
+    const ledger = new Ledger({ now: () => t });
+    const router = new Router({
+      lanes: () => [remote], ledger, tierOrder: ["free", "subscription", "local"], maxAttempts: 4, strategy: () => "best_fit", now: () => t,
+      attemptTimeoutMs: { ask: 20 },
+      invoke: (_lane, _req, sig) => new Promise((resolve) => {
+        const timer = setTimeout(() => resolve({ ok: true, text: "late but fine" }), 80);
+        sig.addEventListener("abort", () => (clearTimeout(timer), resolve({ ok: false, failure: "aborted", error: "aborted" })), { once: true });
+      }),
+    });
+    const r = await router.run(req({}), signal());
+    expect(r).toMatchObject({ ok: true, text: "late but fine" });
+  });
+
+  it("reports the last attempt's retry hint in a failed result", async () => {
+    const { router } = setup([laneFor(spec("a"))], { a: { ok: false, failure: "quota", error: "429", retryAfterMs: 30_000 } });
+    expect(await router.run(req({}), signal())).toMatchObject({ ok: false, retryAfterMs: 30_000 });
+  });
+});

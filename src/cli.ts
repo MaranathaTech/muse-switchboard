@@ -29,11 +29,12 @@ async function serve(): Promise<void> {
     app.catalog.refresh().catch((err) => log.error("catalog refresh failed", { error: String(err) }));
   }, CATALOG_REFRESH_MS);
   refresh.unref();
-  void app.fleet.refresh();
+  // After a crash, cancel the remote tasks the last run was still waiting on.
+  void app.fleet.refresh().then(() => app.fleet.recoverOrphans()).then(() => app.tasks.kick());
   // An updater that died mid-run (reboot, OOM) is rolled back as soon as the service is up again.
   app.updater.recoverIfNeeded().catch((err) => log.error("update recovery check failed", { error: String(err) }));
   const fleetRefresh = setInterval(() => {
-    app.fleet.refresh().catch((err) => log.error("fleet refresh failed", { error: String(err) }));
+    app.fleet.refresh().then(() => app.tasks.kick()).catch((err) => log.error("fleet refresh failed", { error: String(err) }));
   }, FLEET_REFRESH_MS);
   fleetRefresh.unref();
   const autoUpdate = () => {

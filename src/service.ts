@@ -169,8 +169,9 @@ export class Switchboard {
     return { cursor, ...(reset ? { reset } : {}), ...this.tasks.stats(), tasks: tasks.map(digestTask) };
   }
 
-  async projects() {
-    return { machine: this.config.machineName, roots: this.config.roots, projects: await listProjects(this.config.roots), fleet: await this.fleet.projects() };
+  async projects(localOnly = false) {
+    const local = { machine: this.config.machineName, roots: this.config.roots, projects: await listProjects(this.config.roots) };
+    return localOnly ? local : { ...local, fleet: await this.fleet.projects() };
   }
 
   private checkBrowser(browser: Browser | undefined, mode: Mode): void {

@@ -67,6 +67,7 @@ export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvo
   await catalog.refresh();
   const fleet = new Fleet({
     peers: () => readFleet(config.fleetFile),
+    journalFile: path.join(config.stateDir, "fleet-remote-tasks.json"),
     localProviders: () => new Set(catalog.statuses().filter((s) => s.installed).map((s) => s.id)),
   });
   const router = new Router({
@@ -89,7 +90,8 @@ export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvo
     slots: new Semaphore(config.maxConcurrent),
     attemptTimeoutMs: { ask: config.attemptTimeoutMs },
   });
-  const tasks = new TaskStore({ maxConcurrent: config.maxConcurrent, maxHistory: 200, file: path.join(config.stateDir, "tasks.json") });
+  // Remote work runs on the workers: the hub takes its own limit plus what usable workers can run.
+  const tasks = new TaskStore({ maxConcurrent: () => config.maxConcurrent + fleet.capacity(), maxHistory: 200, file: path.join(config.stateDir, "tasks.json") });
   await tasks.load();
   const scratchDir = path.join(config.stateDir, "ask-scratch");
   await mkdir(scratchDir, { recursive: true, mode: 0o700 });

@@ -267,7 +267,8 @@ node dist/cli.js probe || true
 echo
 echo "Setup complete."
 if [[ $WORKER == 1 ]]; then
-  NAME="$(hostname -s 2>/dev/null || hostname)"
+  # Same rule as the service's default SWITCHBOARD_MACHINE_NAME: short hostname, lowercase, no ".local".
+  NAME="$(hostname 2>/dev/null | sed 's/\.local$//; s/\..*//')"
   NAME="$(printf '%s' "$NAME" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C tr -c 'a-z0-9-' '-' | tr -s '-' | sed 's/^-//; s/-$//')"
   echo "This machine is ready to be a worker. On your hub, run:"
   echo "  node dist/cli.js fleet add $NAME ${URL:-https://<this machine>.<tailnet>.ts.net/mcp}"

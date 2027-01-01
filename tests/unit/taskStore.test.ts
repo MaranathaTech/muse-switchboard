@@ -285,3 +285,21 @@ describe("TaskStore round 5 hardening", () => {
     s.cancelAll();
   });
 });
+
+describe("TaskStore limit that follows the fleet", () => {
+  it("reads its concurrency limit each time, so fleet capacity can raise it", async () => {
+    let limit = 1;
+    const store = new TaskStore({ maxConcurrent: () => limit, maxHistory: 20 });
+    const gates = [deferred(), deferred(), deferred()];
+    const views = gates.map((g) => store.create(spec(() => g.promise)));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(store.stats()).toMatchObject({ running: 1, queued: 2 });
+    limit = 3;
+    const more = store.create(spec(() => new Promise(() => {})));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(store.stats().running).toBe(3);
+    gates.forEach((g) => g.resolve({ ok: true }));
+    store.cancelAll();
+    void views; void more;
+  });
+});

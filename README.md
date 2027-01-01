@@ -349,15 +349,23 @@ have. Muse connects only to the hub; the other machines run the same switchboard
 The hub checks every worker once a minute and routes to its providers as if they were local, as
 `<provider>@<machine>` (for example `ollama@mac-mini:gemma4:12b`):
 
-- **More at once.** Tasks run in parallel on every machine's own CPU, memory and GPU. A worker at
-  its task limit, offline or silent for three minutes is skipped.
+- **More at once.** Tasks run in parallel on every machine's own CPU, memory and GPU: the hub takes
+  its own task limit plus the limits of the workers that can take work. A worker at its task limit,
+  offline, silent for three minutes or slow to answer its status check (15 s) is skipped. A dropped
+  connection while waiting on a worker is retried for about two minutes before the task is canceled.
 - **Local models everywhere.** Each machine's Ollama models are free extra lanes.
 - **Projects where they are.** `list_projects` includes every machine's projects;
   `delegate` with `machine` runs there, in that machine's folder. Without `machine`,
-  `delegate` stays on the hub. `ask` can go anywhere unless `machine` pins it.
+  `delegate` stays on the hub. `ask` can go anywhere unless `machine` pins it. Machines go by the
+  name you gave them in `fleet add`. A worker's own default name is its short hostname, lowercase,
+  without `.local`, which is also what `setup.sh --worker` suggests.
 - **Quotas stay honest.** The same account on several machines is one quota, so cloud providers
   share the hub's usage bucket. Local models count per machine. Add `"separateAccounts": true`
   to a worker in `fleet.json` if it is signed in to different accounts.
+
+The worker URL must be `https`, or plain `http` only for loopback and Tailscale addresses
+(`*.ts.net`, `100.64.0.0/10`), since the worker's token travels with every call. A chained fleet,
+where two hubs list each other, never loops: calls from a hub don't fan out again.
 
 Each worker keeps its own settings: write access, browsers and allowed folders are enforced on the
 machine doing the work. Memory sharing stays on the hub.

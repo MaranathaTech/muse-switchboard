@@ -117,3 +117,13 @@ describe("loadConfig", () => {
     await expect(load("mtcode,nope")).rejects.toThrow(/SWITCHBOARD_ALLOW_WRITE.*nope/);
   });
 });
+
+describe("default machine name", () => {
+  it("is the short hostname, lowercased, without .local, with other characters turned into dashes", async () => {
+    const { defaultMachineName } = await import("../../src/config.js");
+    expect(defaultMachineName("Ernies-Mac-mini.local")).toBe("ernies-mac-mini");
+    expect(defaultMachineName("Ernie’s MacBook Pro.local")).toBe("ernie-s-macbook-pro");
+    expect(defaultMachineName("thinkstation")).toBe("thinkstation");
+    expect(defaultMachineName("box.example.com")).toBe("box");
+  });
+});
