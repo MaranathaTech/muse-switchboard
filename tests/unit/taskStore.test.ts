@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -204,5 +204,84 @@ describe("TaskStore shutdown", () => {
     gate.resolve({ ok: true, text: "too late" });
     await new Promise((r) => setTimeout(r, 20));
     expect(store.get(running.id)?.outcome?.error).toMatch(/^interrupted/);
+  });
+});
+
+describe("TaskStore round 5 hardening", () => {
+  const tmpFile = async () => path.join(await mkdtemp(path.join(os.tmpdir(), "sb-tasks5-")), "tasks.json");
+  const never = () => new Promise<never>(() => {});
+
+  it("never hands out a cursor that goes backwards after a crash", async () => {
+    const file = await tmpFile();
+    const a = new TaskStore({ maxConcurrent: 2, maxHistory: 200, file });
+    let report!: (p: Record<string, unknown>) => void;
+    a.create({ kind: "ask", summary: "x", timeoutMs: 60_000, run: (_s, r) => ((report = r), never()) });
+    await a.flush();
+    for (let i = 0; i < 20; i++) report({ step: "trying", attempt: i }); // unsaved progress, then a crash
+    const seen = a.updates(undefined).cursor;
+    const b = new TaskStore({ maxConcurrent: 2, maxHistory: 200, file });
+    await b.load();
+    b.create({ kind: "ask", summary: "after restart", timeoutMs: 60_000, run: async () => ({ ok: true }) });
+    await new Promise((r) => setTimeout(r, 20));
+    const after = b.updates(seen);
+    expect(after.tasks.map((t) => t.summary).sort()).toEqual(["after restart", "x"]);
+    expect(after.cursor).toBeGreaterThan(seen);
+  });
+
+  it("answers a cursor from the future with everything held and reset", async () => {
+    const s = new TaskStore({ maxConcurrent: 2, maxHistory: 10 });
+    s.create({ kind: "ask", summary: "y", timeoutMs: 60_000, run: async () => ({ ok: true }) });
+    await new Promise((r) => setTimeout(r, 20));
+    const now = s.updates(undefined).cursor;
+    const r = s.updates(now + 10_000_000_000);
+    expect(r).toMatchObject({ reset: true, cursor: now });
+    expect(r.tasks.map((t) => t.summary)).toEqual(["y"]);
+    expect(s.updates(now).reset).toBeUndefined();
+  });
+
+  it("coalesces saves and stores digests, not full answers", async () => {
+    const file = await tmpFile();
+    let saves = 0;
+    const s = new TaskStore({ maxConcurrent: 8, maxHistory: 200, file, onSaved: () => void saves++ });
+    const big = "a".repeat(1_000_000);
+    for (let i = 0; i < 10; i++) s.create({ kind: "fanout", summary: "s", timeoutMs: 60_000, run: async () => ({ ok: true, text: big, answers: [{ text: big }, { text: big }] }) });
+    await new Promise((r) => setTimeout(r, 50));
+    await s.flush();
+    expect(saves).toBeLessThanOrEqual(4);
+    const { size } = await stat(file);
+    expect(size).toBeLessThan(3_000_000);
+    expect((s.list()[0].outcome as unknown as { text: string }).text.length).toBe(1_000_000);
+    const b = new TaskStore({ maxConcurrent: 1, maxHistory: 200, file });
+    await b.load();
+    const reloaded = b.list()[0];
+    expect(reloaded).toMatchObject({ truncatedOnRestart: true });
+    const o = reloaded.outcome as unknown as { text: string; answers: { text: string }[] };
+    expect(o.text.length).toBeLessThanOrEqual(64 * 1024 + 200);
+    expect(o.answers[0].text.length).toBeLessThanOrEqual(64 * 1024 + 200);
+  });
+
+  it("caps the saved bytes by dropping the oldest tasks' text first", async () => {
+    const file = await tmpFile();
+    const s = new TaskStore({ maxConcurrent: 8, maxHistory: 200, file, maxSavedBytes: 200_000 });
+    const text = "b".repeat(60_000);
+    for (let i = 0; i < 8; i++) {
+      const t = s.create({ kind: "ask", summary: `t${i}`, timeoutMs: 60_000, run: async () => ({ ok: true, text }) });
+      await s.waitFor(t.id, 1000);
+    }
+    await s.flush();
+    expect((await stat(file)).size).toBeLessThanOrEqual(200_000);
+    const b = new TaskStore({ maxConcurrent: 1, maxHistory: 200, file });
+    await b.load();
+    const byName = Object.fromEntries(b.list().map((t) => [t.summary, (t.outcome as { text?: string }).text ?? ""]));
+    expect(byName.t7.length).toBeGreaterThan(0);
+    expect(byName.t0.length).toBe(0);
+    expect(b.list()).toHaveLength(8);
+  });
+
+  it("redacts secrets in task summaries", () => {
+    const s = new TaskStore({ maxConcurrent: 1, maxHistory: 10 });
+    const t = s.create({ kind: "ask", summary: "use sk-proj-AbCdEfGhIjKlMnOpQrStUvWx1234 please", timeoutMs: 60_000, run: never });
+    expect(t.summary).not.toContain("sk-proj-AbCd");
+    s.cancelAll();
   });
 });

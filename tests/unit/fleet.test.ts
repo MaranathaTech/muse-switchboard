@@ -111,13 +111,13 @@ describe("Fleet.invoke", () => {
     const lane = fleet.lanes()[1];
     const r = await fleet.invoke(lane, { mode: "ask", prompt: "q", cwd: "/ignored", task: ["code"] }, signal());
     expect(r).toEqual({ ok: true, text: "hi from mac", sessionId: "s1" });
-    expect(calls.at(-1)).toEqual({ name: "ask", args: { prompt: "q", provider: "ollama", model: "gemma4:12b", wait_seconds: 1 } });
+    expect(calls.at(-1)).toEqual({ name: "ask", args: { prompt: "q", provider: "ollama", model: "gemma4:12b", wait_seconds: 0 } });
   });
 
   it("sends delegate with the peer's own cwd, mode and session", async () => {
     const { fleet, calls } = await fleetWith((name) => (name === "switchboard_providers" ? { body: status() } : { body: { status: "succeeded", outcome: { ok: true, text: "done" } } }));
     await fleet.invoke(fleet.lanes()[0], { mode: "write", prompt: "fix", cwd: "proj", sessionId: "s9", remoteCwd: "proj" }, signal());
-    expect(calls.at(-1)).toEqual({ name: "delegate", args: { prompt: "fix", provider: "claude", mode: "write", cwd: "proj", session_id: "s9", wait_seconds: 1 } });
+    expect(calls.at(-1)).toEqual({ name: "delegate", args: { prompt: "fix", provider: "claude", mode: "write", cwd: "proj", session_id: "s9", wait_seconds: 0 } });
   });
 
   it("waits on a long peer task with get_task", async () => {
@@ -211,5 +211,77 @@ describe("fleet answer size", () => {
     const r = await fleet.invoke(fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, new AbortController().signal);
     expect(r.text!.length).toBeLessThan(1_100_000);
     expect(r.text).toMatch(/truncated/);
+  });
+});
+
+describe("fleet round 5 hardening", () => {
+  const signal = () => new AbortController().signal;
+
+  function hangingPeer() {
+    const calls: { name: string; args: Record<string, unknown>; at: number }[] = [];
+    const t0 = Date.now();
+    const caller: PeerCaller = {
+      call: (name: string, args: Record<string, unknown>, sig?: AbortSignal): Promise<{ isError: boolean; body: unknown }> => {
+        calls.push({ name, args, at: Date.now() - t0 });
+        if (name === "switchboard_providers") return Promise.resolve({ isError: false, body: status() });
+        if (name === "delegate" || name === "ask") return Promise.resolve({ isError: false, body: { task_id: "t9", status: "running" } });
+        if (name === "get_task")
+          return new Promise((_resolve, reject) => {
+            const t = setTimeout(() => _resolve({ isError: false, body: { id: "t9", status: "running" } }), 5000);
+            sig?.addEventListener("abort", () => (clearTimeout(t), reject(new Error("aborted"))), { once: true });
+          });
+        return Promise.resolve({ isError: false, body: {} });
+      },
+    };
+    return { caller, calls };
+  }
+
+  it("sends the first call with wait_seconds 0, then polls", async () => {
+    const { fleet, calls } = await fleetWith((name) => (name === "switchboard_providers" ? { body: status() } : { body: { status: "succeeded", outcome: { ok: true, text: "hi" } } }));
+    await fleet.invoke(fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, signal());
+    expect(calls.at(-1)).toMatchObject({ name: "ask", args: { wait_seconds: 0 } });
+  });
+
+  it("cuts a long-poll short on abort and cancels the worker's task at once", async () => {
+    const p = hangingPeer();
+    const fleet = new Fleet({ peers: async () => [peer()], client: () => p.caller, pollWaitSeconds: 5, minPollMs: 0, localProviders: () => new Set(["claude"]) });
+    await fleet.refresh();
+    const ctl = new AbortController();
+    setTimeout(() => ctl.abort("canceled"), 100);
+    const started = Date.now();
+    const r = await fleet.invoke(fleet.lanes()[0], { mode: "write", prompt: "q", cwd: "", remoteCwd: "p" }, ctl.signal);
+    expect(r).toMatchObject({ ok: false, failure: "aborted" });
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(p.calls.find((c) => c.name === "cancel_task")).toMatchObject({ args: { task_id: "t9" } });
+  });
+
+  it("cancelAll cancels every live remote task within its cap", async () => {
+    const p = hangingPeer();
+    const fleet = new Fleet({ peers: async () => [peer()], client: () => p.caller, pollWaitSeconds: 5, minPollMs: 0, localProviders: () => new Set(["claude"]) });
+    await fleet.refresh();
+    void fleet.invoke(fleet.lanes()[0], { mode: "write", prompt: "q", cwd: "", remoteCwd: "p" }, signal());
+    await new Promise((r) => setTimeout(r, 50));
+    const started = Date.now();
+    await fleet.cancelAll();
+    expect(Date.now() - started).toBeLessThan(3500);
+    expect(p.calls.filter((c) => c.name === "cancel_task").map((c) => c.args)).toEqual([{ task_id: "t9" }]);
+  });
+
+  it("treats a failed first call in write mode as an error, never a failover", async () => {
+    const { fleet } = await fleetWith((name) => {
+      if (name === "switchboard_providers") return { body: status() };
+      throw new Error("socket hang up");
+    });
+    expect(await fleet.invoke(fleet.lanes()[0], { mode: "write", prompt: "q", cwd: "", remoteCwd: "p" }, signal())).toMatchObject({ ok: false, failure: "error" });
+    expect(await fleet.invoke(fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, signal())).toMatchObject({ ok: false, failure: "unavailable" });
+  });
+
+  it("drops a worker session id that is not a plain id", async () => {
+    const reply = (sid: string) => async () =>
+      (await fleetWith((name) => (name === "switchboard_providers" ? { body: status() } : { body: { status: "succeeded", outcome: { ok: true, text: "t", sessionId: sid } } })));
+    const bad = await (await reply("--auto; rm -rf /")());
+    expect(await bad.fleet.invoke(bad.fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, signal())).not.toHaveProperty("sessionId");
+    const good = await (await reply("ses_123-abc")());
+    expect(await good.fleet.invoke(good.fleet.lanes()[0], { mode: "ask", prompt: "q", cwd: "" }, signal())).toMatchObject({ sessionId: "ses_123-abc" });
   });
 });

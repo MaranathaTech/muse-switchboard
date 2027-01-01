@@ -187,7 +187,7 @@ export function buildMcpServer(sb: Switchboard, maxPromptChars: number): McpServ
     {
       title: "Follow tasks",
       description:
-        "Every task that changed since a cursor: status, progress (which provider it is trying, failovers, fanout providers done and pending) and, when finished, a short outcome (ok, provider, error, first 500 characters). Pass the cursor from the previous call as since; omit since for everything held. With wait_seconds, waits for the next change. Tasks that were running when the switchboard restarted show as failed with an interrupted error. Full results: get_task.",
+        "Every task that changed since a cursor: status, progress (which provider it is trying, failovers, fanout providers done and pending) and, when finished, a short outcome (ok, provider, error, first 500 characters). Pass the cursor from the previous call as since; omit since for everything held. With wait_seconds, waits for the next change. Tasks that were running when the switchboard restarted show as failed with an interrupted error. reset: true means your cursor is unknown here (for example after a restart): start over from the tasks returned and keep the new cursor. Full results: get_task (after a restart, a saved digest marked truncatedOnRestart).",
       inputSchema: {
         since: z.number().int().min(0).optional(),
         wait_seconds: wait,

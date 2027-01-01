@@ -11,7 +11,8 @@ import { VERSION } from "../shared/version.js";
 import type { PeerConfig } from "./store.js";
 
 export interface PeerCaller {
-  call(name: string, args: Record<string, unknown>): Promise<{ isError: boolean; body: unknown }>;
+  /** `signal` cuts a long-poll short; callers that ignore it still work, just less promptly. */
+  call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<{ isError: boolean; body: unknown }>;
 }
 
 interface RemoteLane {
@@ -96,12 +97,16 @@ export interface FleetOptions {
 }
 
 const STALE_MS = 3 * 60_000;
+const CANCEL_ALL_CAP_MS = 3_000;
+const SESSION_ID = /^(?!-)[A-Za-z0-9_-]{1,100}$/;
 const POLL_WAIT_SECONDS = 50;
 const FAILURES: ReadonlySet<string> = new Set(["quota", "auth", "unsupported", "error", "unavailable", "timeout", "aborted"]);
 
 /** Other switchboards this hub can send work to, seen through their own MCP tools. */
 export class Fleet {
   private states = new Map<string, PeerState>();
+  /** Remote tasks this hub is waiting on, so shutdown can cancel them. */
+  private readonly remoteTasks = new Map<symbol, { caller: PeerCaller; taskId: string }>();
   private readonly now: () => number;
 
   constructor(private readonly opts: FleetOptions) {
@@ -213,18 +218,21 @@ export class Fleet {
       if (req.sessionId) args.session_id = req.sessionId;
     }
     if (req.browser) args.browser = req.browser;
-    args.wait_seconds = wait;
+    // The first call returns the task id at once, so a cancel can always reach the worker; then poll.
+    args.wait_seconds = 0;
     let taskId: string | undefined;
+    const handle = Symbol("remote-task");
     try {
-      let r = await caller.call(req.mode === "ask" ? "ask" : "delegate", args);
+      let r = await caller.call(req.mode === "ask" ? "ask" : "delegate", args, signal);
       if (r.isError) return refused(state.peer.name, r.body);
       let view = r.body as TaskLike;
       taskId = view.task_id ?? view.id;
+      if (taskId) this.remoteTasks.set(handle, { caller, taskId });
       while (!view.outcome) {
         if (signal.aborted) throw new Error("aborted");
         if (!taskId) return { ok: false, failure: "error", error: `${state.peer.name} returned no task id` };
         const asked = Date.now();
-        r = await caller.call("get_task", { task_id: taskId, wait_seconds: wait });
+        r = await caller.call("get_task", { task_id: taskId, wait_seconds: wait }, signal);
         const gap = (this.opts.minPollMs ?? 1000) - (Date.now() - asked);
         if (gap > 0) await sleep(gap, signal);
         if (r.isError) return refused(state.peer.name, r.body);
@@ -237,8 +245,20 @@ export class Fleet {
       if (signal.aborted) return { ok: false, failure: "aborted", error: `${state.peer.name}: canceled` };
       const message = `${state.peer.name}: ${(err as Error).message.split("\n")[0]}`;
       // Once the task started, the worker may still be working: an error (no failover in write mode), not unavailable.
-      return { ok: false, failure: taskId ? "error" : "unavailable", error: message };
+      // In write mode the worker may have started even if no task id came back: never fail over then.
+      return { ok: false, failure: taskId || req.mode !== "ask" ? "error" : "unavailable", error: message };
+    } finally {
+      this.remoteTasks.delete(handle);
     }
+  }
+
+  /** On shutdown: cancel every remote task this hub is waiting on, giving up after about 3 seconds. */
+  async cancelAll(capMs = CANCEL_ALL_CAP_MS): Promise<void> {
+    const pending = [...this.remoteTasks.values()].map(({ caller, taskId }) => caller.call("cancel_task", { task_id: taskId }).catch(() => undefined));
+    if (!pending.length) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([Promise.all(pending), new Promise<void>((r) => (timer = setTimeout(r, capMs)))]);
+    clearTimeout(timer);
   }
 }
 
@@ -284,7 +304,9 @@ function refused(peer: string, body: unknown): AttemptResult {
 }
 
 function fromOutcome(peer: string, o: NonNullable<TaskLike["outcome"]>): AttemptResult {
-  if (o.ok) return { ok: true, text: o.text === undefined ? undefined : capText(String(o.text)), ...(o.sessionId ? { sessionId: o.sessionId } : {}) };
+  // A worker's session id goes back to Muse and into delegate args: only plain ids pass.
+  const sessionId = typeof o.sessionId === "string" && SESSION_ID.test(o.sessionId) ? o.sessionId : undefined;
+  if (o.ok) return { ok: true, text: o.text === undefined ? undefined : capText(String(o.text)), ...(sessionId ? { sessionId } : {}) };
   const last = o.attempts?.at(-1)?.outcome;
   const failure = (last && FAILURES.has(last) ? last : "error") as AttemptFailure;
   return { ok: false, failure, error: capText(`${peer}: ${o.error ?? "failed"}`, 20_000) };
@@ -293,14 +315,14 @@ function fromOutcome(peer: string, o: NonNullable<TaskLike["outcome"]>): Attempt
 /** One MCP request per call: workers run stateless servers, like the hub. */
 function httpPeer(peer: PeerConfig): PeerCaller {
   return {
-    async call(name, args) {
+    async call(name, args, signal) {
       const client = new Client({ name: "muse-switchboard-hub", version: VERSION });
       const transport = new StreamableHTTPClientTransport(new URL(peer.url), {
         requestInit: { headers: { authorization: `Bearer ${peer.token}` } },
       });
       await client.connect(transport);
       try {
-        const res = await client.callTool({ name, arguments: args }, undefined, { timeout: 120_000 });
+        const res = await client.callTool({ name, arguments: args }, undefined, { timeout: 120_000, signal });
         const text = (res.content as { type: string; text: string }[])[0]?.text ?? "{}";
         let body: unknown;
         try {

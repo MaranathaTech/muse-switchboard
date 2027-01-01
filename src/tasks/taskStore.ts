@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { log } from "../shared/logger.js";
+import { redactSecrets } from "../shared/redact.js";
 
 export type TaskStatus = "queued" | "running" | "succeeded" | "failed" | "canceled";
 
@@ -37,6 +38,8 @@ export interface TaskView {
   updatedAt: string;
   /** Bumped on every change; the cursor for task_updates. */
   seq: number;
+  /** Reloaded after a restart from a saved digest, so long answers may be cut. Full results do not survive restarts. */
+  truncatedOnRestart?: boolean;
 }
 
 interface Task extends Omit<TaskView, "progress"> {
@@ -60,6 +63,8 @@ const savedTask = z.object({
   seq: z.number().int().nonnegative(),
   progress: z.record(z.string(), z.unknown()).optional(),
   outcome: z.object({ ok: z.boolean(), error: z.string().optional() }).passthrough().optional(),
+  truncatedOnRestart: z.boolean().optional(),
+  digested: z.boolean().optional(),
 });
 
 const TERMINAL: ReadonlySet<TaskStatus> = new Set(["succeeded", "failed", "canceled"]);
@@ -68,6 +73,9 @@ export const isTerminal = (s: TaskStatus) => TERMINAL.has(s);
 /** In-memory queue with bounded concurrency, timeouts, cancellation and long-poll waits. */
 const DEFAULT_MAX_QUEUED = 100;
 const ABORT_GRACE_MS = 10_000;
+/** Each saved answer keeps this much text; full answers stay in memory until a restart. */
+const SAVED_TEXT_CHARS = 64 * 1024;
+const DEFAULT_MAX_SAVED_BYTES = 20_000_000;
 
 export class QueueFullError extends Error {}
 
@@ -78,11 +86,22 @@ export class TaskStore {
   private readonly events = new EventEmitter();
 
   private seq = 0;
-  private saving: Promise<unknown> = Promise.resolve();
+  private writing: Promise<void> | undefined;
+  private dirty = false;
   private tmpCounter = 0;
 
   constructor(
-    private readonly opts: { maxConcurrent: number; maxHistory: number; maxQueued?: number; abortGraceMs?: number; file?: string },
+    private readonly opts: {
+      maxConcurrent: number;
+      maxHistory: number;
+      maxQueued?: number;
+      abortGraceMs?: number;
+      file?: string;
+      /** Cap on the saved file; the oldest tasks lose their answer text first. */
+      maxSavedBytes?: number;
+      /** Test seam: called after each write of the tasks file. */
+      onSaved?: () => void;
+    },
   ) {
     this.events.setMaxListeners(0);
   }
@@ -107,7 +126,9 @@ export class TaskStore {
         dropped++;
         continue;
       }
-      const t: Task = { ...parsed.data, updatedAt: parsed.data.updatedAt ?? parsed.data.createdAt } as Task;
+      const { digested, ...saved } = parsed.data;
+      const t: Task = { ...saved, updatedAt: saved.updatedAt ?? saved.createdAt } as Task;
+      if (digested || saved.truncatedOnRestart) t.truncatedOnRestart = true;
       this.seq = Math.max(this.seq, t.seq);
       if (!isTerminal(t.status)) {
         t.status = "failed";
@@ -119,6 +140,10 @@ export class TaskStore {
       this.tasks.set(t.id, t);
     }
     if (typeof data.seq === "number" && Number.isFinite(data.seq)) this.seq = Math.max(this.seq, Math.floor(data.seq));
+    // Progress bumps are not saved, so a crash can lose the latest seq. Cursors are time-based (see
+    // bump): starting one millisecond's worth of seqs above the clock keeps every new seq above any
+    // cursor handed out before, even if the restart lands in the same millisecond as the crash.
+    this.seq = Math.max(this.seq, clockSeq() + 1000);
     if (dropped) log.warn("dropped malformed entries from the tasks file", { dropped });
     // Newly interrupted tasks get fresh seqs, so task_updates reports them after the restart.
     for (const t of interrupted) this.bump(t, false);
@@ -127,11 +152,16 @@ export class TaskStore {
 
   /** Resolves once every pending save has been written. */
   async flush(): Promise<void> {
-    await this.save();
+    while (this.writing) await this.writing;
   }
 
   /** Tasks changed after `since` (all held tasks when omitted), oldest change first. */
-  updates(since?: number, limit = 50): { cursor: number; tasks: TaskView[] } {
+  updates(since?: number, limit = 50): { cursor: number; tasks: TaskView[]; reset?: true } {
+    // A cursor from the future (another store, a lost tasks file) can never match anything: start over.
+    if (since !== undefined && since > this.seq) {
+      const held = [...this.tasks.values()].sort((a, b) => a.seq - b.seq).slice(0, Math.max(1, limit));
+      return { cursor: this.seq, tasks: held.map(view), reset: true };
+    }
     const all = [...this.tasks.values()].filter((t) => since === undefined || t.seq > since).sort((a, b) => a.seq - b.seq);
     const changed = all.slice(0, Math.max(1, limit));
     // A page cut short by the limit resumes after its last task; a complete one jumps to the current seq.
@@ -140,9 +170,9 @@ export class TaskStore {
   }
 
   /** Like updates(), but waits up to `ms` for a change when there is none yet. */
-  async waitForChange(since: number | undefined, ms: number, limit = 50): Promise<{ cursor: number; tasks: TaskView[] }> {
+  async waitForChange(since: number | undefined, ms: number, limit = 50): Promise<{ cursor: number; tasks: TaskView[]; reset?: true }> {
     const now = this.updates(since, limit);
-    if (now.tasks.length || ms <= 0 || since === undefined) return now;
+    if (now.tasks.length || now.reset || ms <= 0 || since === undefined) return now;
     await new Promise<void>((resolve) => {
       const done = () => {
         clearTimeout(timer);
@@ -156,25 +186,60 @@ export class TaskStore {
   }
 
   private bump(task: Task, persist = true): void {
-    task.seq = ++this.seq;
+    // Microseconds since the epoch, or one more than the last: monotonic, and above any seq issued
+    // before a restart unless more than 1000 changes happened in one millisecond.
+    task.seq = this.seq = Math.max(this.seq + 1, clockSeq());
     task.updatedAt = new Date().toISOString();
     this.events.emit("change");
     if (persist) void this.save();
   }
 
-  /** Saves are serialized, each through its own temp file, and always write the latest state. */
-  private save(): Promise<unknown> {
-    const file = this.opts.file;
-    if (!file) return this.saving;
-    const next = this.saving.then(async () => {
-      const tasks = [...this.tasks.values()].map(({ spec: _s, controller: _c, ...rest }) => rest);
-      await mkdir(path.dirname(file), { recursive: true });
-      const tmp = `${file}.${process.pid}.${++this.tmpCounter}.tmp`;
-      await writeFile(tmp, JSON.stringify({ seq: this.seq, tasks }), { mode: 0o600 });
-      await rename(tmp, file);
-    });
-    this.saving = next.catch((err) => log.error("saving tasks failed", { error: String(err) }));
-    return this.saving;
+  /** At most one write runs and at most one more is pending; every write saves the latest state. */
+  private save(): Promise<void> {
+    if (!this.opts.file) return Promise.resolve();
+    this.dirty = true;
+    if (!this.writing) {
+      this.writing = this.writeWhileDirty().finally(() => {
+        this.writing = undefined;
+      });
+    }
+    return this.writing;
+  }
+
+  private async writeWhileDirty(): Promise<void> {
+    while (this.dirty) {
+      this.dirty = false;
+      try {
+        await this.writeOnce();
+        this.opts.onSaved?.();
+      } catch (err) {
+        log.error("saving tasks failed", { error: String(err) });
+      }
+    }
+  }
+
+  /** Saves digests, not full answers, oldest tasks losing their text first when over the byte cap. */
+  private async writeOnce(): Promise<void> {
+    const file = this.opts.file!;
+    const maxBytes = this.opts.maxSavedBytes ?? DEFAULT_MAX_SAVED_BYTES;
+    const entries = [...this.tasks.values()]
+      .sort((x, y) => x.seq - y.seq)
+      .map(({ spec: _s, controller: _c, ...rest }) => {
+        if (!rest.outcome) return rest as Record<string, unknown>;
+        const capped = capStrings(rest.outcome, SAVED_TEXT_CHARS);
+        return { ...rest, outcome: capped.value, ...(capped.changed ? { digested: true } : {}) } as Record<string, unknown>;
+      });
+    let json = JSON.stringify({ seq: this.seq, tasks: entries });
+    for (let i = 0; i < entries.length && Buffer.byteLength(json) > maxBytes; i++) {
+      const outcome = entries[i].outcome as Record<string, unknown> | undefined;
+      if (!outcome) continue;
+      entries[i] = { ...entries[i], outcome: stripText(outcome), digested: true };
+      json = JSON.stringify({ seq: this.seq, tasks: entries });
+    }
+    await mkdir(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.${++this.tmpCounter}.tmp`;
+    await writeFile(tmp, json, { mode: 0o600 });
+    await rename(tmp, file);
   }
 
   create(spec: TaskSpec): TaskView {
@@ -184,7 +249,7 @@ export class TaskStore {
       id: randomUUID(),
       kind: spec.kind,
       status: "queued",
-      summary: spec.summary.slice(0, 200),
+      summary: redactSecrets(spec.summary).slice(0, 200),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       seq: 0,
@@ -325,6 +390,33 @@ export class TaskStore {
     const finished = [...this.tasks.values()].filter((t) => isTerminal(t.status));
     for (const t of finished.slice(0, Math.max(0, finished.length - this.opts.maxHistory))) this.tasks.delete(t.id);
   }
+}
+
+/** Time-based cursor floor: microseconds since the epoch (safe for integers until the year 2255). */
+const clockSeq = () => Date.now() * 1000;
+
+/** Deep copy with every string cut to `max` characters; reports whether anything was cut. */
+function capStrings(value: unknown, max: number): { value: unknown; changed: boolean } {
+  let changed = false;
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") {
+      if (v.length <= max) return v;
+      changed = true;
+      return `${v.slice(0, max)}\n[cut to ${max} characters when saved]`;
+    }
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+    return v;
+  };
+  return { value: walk(value), changed };
+}
+
+/** An outcome without its answer text (top-level text and each answer's text). */
+function stripText(outcome: Record<string, unknown>): Record<string, unknown> {
+  const { text: _t, answers, ...rest } = outcome;
+  return Array.isArray(answers)
+    ? { ...rest, answers: answers.map((a) => (a && typeof a === "object" ? (({ text: _x, ...r }) => r)(a as Record<string, unknown>) : a)) }
+    : rest;
 }
 
 function view(task: Task): TaskView {

@@ -42,10 +42,13 @@ How to work:
 6. **Long tasks**: if a result comes back with only a `task_id`, follow it with `task_updates`.
    - Pass the `cursor` from your previous `task_updates` call as `since`, with `wait_seconds: 50`,
      and keep the newest cursor. Omit `since` once to get everything the switchboard holds.
+   - If a reply has `reset: true`, your cursor is unknown to the switchboard (for example after a
+     restart): start over from the tasks it returned and keep the new cursor.
    - Tell me what is running instead of waiting silently: which model it is trying, and when it
      fails over to another one (`progress`).
    - When a task finishes or fails, tell me, and say which model did it. Use `get_task` for the
-     full result; `task_updates` only carries the first 500 characters.
+     full result; `task_updates` only carries the first 500 characters. After a restart, `get_task`
+     returns a saved digest marked `truncatedOnRestart`: long answers may be cut.
    - After an update or restart, check `task_updates` for tasks that failed with an "interrupted"
      error, tell me which ones, and offer to run them again.
 7. **Browse when the web is needed.** For reading a site, checking a page or filling a public form,

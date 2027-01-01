@@ -63,6 +63,8 @@ async function serve(): Promise<void> {
     stopping = true;
     log.info("shutting down", { signal });
     server.close();
+    // Stop work on fleet workers first, so a rerun after the restart never runs beside the old task.
+    await app.fleet.cancelAll().catch((err) => log.error("canceling fleet tasks failed", { error: String(err) }));
     app.switchboard.tasks.interruptAll();
     await app.switchboard.tasks.flush().catch((err) => log.error("final task save failed", { error: String(err) }));
     await app.ledger.flush().catch((err) => log.error("final ledger flush failed", { error: String(err) }));

@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- The task_updates cursor never goes backwards after a crash: seqs are time-based (microseconds,
+  or one more than the last). A cursor the switchboard doesn't know gets everything held with
+  `reset: true`.
+- A hub cancel reaches a fleet worker at once: the first call returns the task id immediately, long
+  polls honor the abort signal, and shutdown cancels every remote task (about 3 s cap) before
+  marking tasks interrupted. A failed first call in write mode is an error, never a failover.
+- The tasks file is written at most once at a time with one pending rewrite, and keeps digests
+  (64 KB per answer, 20 MB in total, oldest text dropped first) instead of full answers. After a
+  restart, reloaded tasks are marked `truncatedOnRestart`.
+
+### Security
+- A fleet worker's session id is passed on only if it is a plain id.
+- Task summaries are redacted before they are kept or saved.
+
 ## [1.2.0] - 2027-01-01
 
 ### Changed

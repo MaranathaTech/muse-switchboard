@@ -165,8 +165,8 @@ export class Switchboard {
 
   /** Tasks changed since a cursor, with short outcome digests; full results stay in get_task. */
   async taskUpdates(q: { since?: number; waitSeconds?: number; limit?: number }) {
-    const { cursor, tasks } = await this.tasks.waitForChange(q.since, (q.waitSeconds ?? 0) * 1000, q.limit ?? 50);
-    return { cursor, ...this.tasks.stats(), tasks: tasks.map(digestTask) };
+    const { cursor, tasks, reset } = await this.tasks.waitForChange(q.since, (q.waitSeconds ?? 0) * 1000, q.limit ?? 50);
+    return { cursor, ...(reset ? { reset } : {}), ...this.tasks.stats(), tasks: tasks.map(digestTask) };
   }
 
   async projects() {
