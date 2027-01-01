@@ -14,7 +14,14 @@ export interface HttpOptions {
 
 /** The JSON-RPC method of an MCP request, plus the tool name for tools/call; never arguments. */
 function rpcOf(body: unknown): string | undefined {
-  const msg = Array.isArray(body) ? body[0] : body;
+  if (Array.isArray(body)) {
+    const each = body.map((m) => rpcOne(m) ?? "?");
+    return `batch ${body.length}: ${each.join(", ")}`.slice(0, 300);
+  }
+  return rpcOne(body);
+}
+
+function rpcOne(msg: unknown): string | undefined {
   if (!msg || typeof msg !== "object") return undefined;
   const { method, params } = msg as { method?: unknown; params?: { name?: unknown } };
   if (typeof method !== "string") return undefined;

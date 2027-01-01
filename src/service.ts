@@ -16,6 +16,8 @@ import type { Fleet } from "./fleet/fleet.js";
 
 export class RequestError extends Error {}
 
+const MAX_TASK_PRIORITIES = 50;
+
 export interface AskInput {
   prompt: string;
   provider?: string;
@@ -78,6 +80,10 @@ export class Switchboard {
     if (change.taskPriority) {
       const unknown = change.taskPriority.providers.filter((id) => !this.catalog.spec(id));
       if (unknown.length) throw new RequestError(`unknown provider: ${unknown.join(", ")} (see switchboard_providers)`);
+      const current = this.settings.get().taskPriority;
+      if (change.taskPriority.providers.length && !Object.hasOwn(current, change.taskPriority.task) && Object.keys(current).length >= MAX_TASK_PRIORITIES) {
+        throw new RequestError(`At most ${MAX_TASK_PRIORITIES} task priorities; clear one first`);
+      }
     }
     if (change.strategy) await this.settings.setStrategy(change.strategy);
     if (change.taskPriority) await this.settings.setTaskPriority(change.taskPriority.task, change.taskPriority.providers);

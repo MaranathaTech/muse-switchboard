@@ -23,7 +23,8 @@ describe("buildCommand", () => {
   it("puts the prompt in argv for arg-style providers without splitting it", () => {
     const cmd = buildCommand({ spec: spec("copilot"), mode: "ask", prompt: "--evil {model} flag" });
     expect(cmd.stdin).toBeUndefined();
-    expect(cmd.args).toEqual(["-p", "--evil {model} flag", "-s", "--no-color"]);
+    // A leading space keeps a prompt that starts with "-" from being read as an option.
+    expect(cmd.args).toEqual(["-p", " --evil {model} flag", "-s", "--no-color"]);
   });
 
   it("omits model args when no model is chosen and prepends baseArgs", () => {
@@ -128,5 +129,18 @@ describe("values that look like flags", () => {
   it("refuses a model or session id starting with -, so it can never become a CLI option", () => {
     expect(() => buildCommand({ spec: spec("opencode"), mode: "agent", prompt: "q", model: "--auto" })).toThrow(/model/);
     expect(() => buildCommand({ spec: spec("opencode"), mode: "agent", prompt: "q", sessionId: "--auto" })).toThrow(/session/);
+  });
+});
+
+describe("prompts that cannot be passed as arguments", () => {
+  it("refuses NUL bytes and measures the argument limit in bytes", () => {
+    expect(() => buildCommand({ spec: spec("copilot"), mode: "ask", prompt: "line1\u0000" })).toThrow(/NUL/);
+    expect(() => buildCommand({ spec: spec("copilot"), mode: "ask", prompt: "€".repeat(50_000) })).toThrow(/bytes/);
+    expect(() => buildCommand({ spec: spec("claude"), mode: "ask", prompt: "line1\u0000" })).toThrow(/NUL/);
+  });
+
+  it("keeps a prompt that starts with - from being read as an option", () => {
+    const args = buildCommand({ spec: spec("copilot"), mode: "ask", prompt: "- list the files" }).args;
+    expect(args[args.indexOf("-p") + 1]).toBe(" - list the files");
   });
 });

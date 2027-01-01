@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- Memory search matches only redacted text; matching raw text let repeated queries guess a
+  redacted secret.
+- A saved provider order no longer outranks health: a listed provider whose last attempt failed
+  drops behind healthy ones.
+
+### Fixed
+- A NUL byte or an over-long UTF-8 prompt on an argument-style CLI fails over instead of failing
+  the whole task (the limit is measured in bytes, and a synchronous spawn error is a failed attempt).
+- A prompt starting with `-` is no longer read as a CLI option.
+- Task tags such as `constructor` no longer break routing; task priorities are capped at 50.
+- Batched JSON-RPC requests log every call.
+
 ## [1.1.1] - 2027-01-01
 
 ### Fixed

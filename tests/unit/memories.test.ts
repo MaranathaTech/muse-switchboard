@@ -101,3 +101,12 @@ describe("MemoryIndex", () => {
     expect([...first.memories, ...rest.memories].map((m) => m.id)).toEqual(all);
   });
 });
+
+describe("memory search and secrets", () => {
+  it("never matches a query against redacted text, so a secret cannot be guessed by searching", async () => {
+    await put(path.join(root, "vault/CLAUDE.md"), "# Vault\ntoken: sk-proj-q7x2abcd9kzzlmnop1234qrst\n");
+    expect((await index().list({ query: "sk-proj-q" })).total).toBe(0);
+    expect((await index().list({ query: "q7x2abcd" })).total).toBe(0);
+    expect((await index().list({ query: "vault" })).total).toBe(1);
+  });
+});

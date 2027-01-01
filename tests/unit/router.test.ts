@@ -346,3 +346,18 @@ describe("browser requests", () => {
     expect(router.plan(req({})).lanes.map((l) => l.key)).toEqual(["plain", "headless", "chrome"]);
   });
 });
+
+describe("task priority and health", () => {
+  it("demotes a listed provider whose last attempt failed behind healthy ones", () => {
+    const broken = laneFor(spec("broken", { priority: 1 }));
+    const good = laneFor(spec("good", { priority: 2 }));
+    const { router, ledger } = setup([broken, good], {}, "best_fit", { code: ["broken"] });
+    ledger.recordFailure("broken", "error", "boom", 0);
+    expect(router.plan(req({ task: ["code"] })).lanes.map((l) => l.key)).toEqual(["good", "broken"]);
+  });
+
+  it("treats task tags like constructor as plain tags", () => {
+    const { router } = setup([laneFor(spec("a", { priority: 1 })), laneFor(spec("b", { priority: 2 }))], {}, "best_fit", {});
+    expect(router.plan(req({ task: ["constructor", "__proto__", "toString"] })).lanes.map((l) => l.key)).toEqual(["a", "b"]);
+  });
+});

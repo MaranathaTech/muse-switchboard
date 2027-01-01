@@ -182,6 +182,34 @@ describe("MCP over HTTP", () => {
     await client.close();
   });
 
+  it("caps the number of task priority tags", async () => {
+    const client = await connect();
+    for (let i = 0; i < 50; i++) await call(client, "set_routing", { task_priority: { task: `t${i}`, providers: ["primary"] } });
+    const over = await call(client, "set_routing", { task_priority: { task: "t50", providers: ["primary"] } });
+    expect(over).toMatchObject({ isError: true, body: { error: expect.stringMatching(/50/) } });
+    for (let i = 0; i < 50; i++) await call(client, "set_routing", { task_priority: { task: `t${i}`, providers: [] } });
+    await client.close();
+  });
+
+  it("logs every call in a JSON-RPC batch", async () => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => (lines.push(String(chunk)), true));
+    try {
+      await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify([
+          { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_tasks", arguments: {} } },
+          { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "ask", arguments: { prompt: "x" } } },
+        ]),
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    const logged = lines.filter((l) => l.includes('"msg":"request"')).map((l) => JSON.parse(l).rpc);
+    expect(logged).toContain("batch 2: tools/call list_tasks, tools/call ask");
+  });
+
   it("enforces the prompt size limit", async () => {
     const client = await connect();
     const res = await client.callTool({ name: "ask", arguments: { prompt: "x".repeat(1001) } });

@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { parseOutput } from "./parsers.js";
 import { classifyFailure, parseRetryAfterMs, type FailureKind } from "./signals.js";
 import type { Browser, Mode, ProviderSpec } from "./types.js";
@@ -19,7 +19,8 @@ export interface Command {
 }
 
 /** Longest single argv string Linux accepts (MAX_ARG_STRLEN) minus headroom. */
-export const MAX_ARG_PROMPT_CHARS = 120_000;
+/** Linux caps one argument at 128 KiB (MAX_ARG_STRLEN); stay under it, measured in bytes. */
+export const MAX_ARG_PROMPT_BYTES = 120_000;
 
 const fill = (template: string[], key: string, value: string) => template.map((t) => t.replaceAll(`{${key}}`, value));
 
@@ -33,9 +34,12 @@ export function buildCommand(inv: Invocation): Command {
   // A value that starts with "-" would be parsed by the CLI as another option (e.g. opencode --auto).
   if (inv.model?.startsWith("-")) throw new Error(`model must not start with "-"`);
   if (inv.sessionId?.startsWith("-")) throw new Error(`session id must not start with "-"`);
-  if (spec.promptVia === "arg" && inv.prompt.length > MAX_ARG_PROMPT_CHARS) {
-    throw new Error(`${spec.id} takes the prompt as an argument; prompt exceeds ${MAX_ARG_PROMPT_CHARS} characters`);
+  if (inv.prompt.includes("\u0000")) throw new Error("the prompt contains a NUL byte, which no CLI can receive");
+  if (spec.promptVia === "arg" && Buffer.byteLength(inv.prompt) > MAX_ARG_PROMPT_BYTES) {
+    throw new Error(`${spec.id} takes the prompt as an argument; the prompt exceeds ${MAX_ARG_PROMPT_BYTES} bytes`);
   }
+  // An argument-style prompt starting with "-" would be read as an option.
+  const argPrompt = spec.promptVia === "arg" && inv.prompt.startsWith("-") ? ` ${inv.prompt}` : inv.prompt;
 
   // The prompt is substituted last and only into whole tokens, so its text is never re-scanned for placeholders.
   const args = [...spec.baseArgs];
@@ -45,7 +49,7 @@ export function buildCommand(inv: Invocation): Command {
 
   return {
     bin: spec.bin,
-    args: args.map((a) => (a === "\u0000PROMPT" ? inv.prompt : a)),
+    args: args.map((a) => (a === "\u0000PROMPT" ? argPrompt : a)),
     stdin: spec.promptVia === "stdin" ? inv.prompt : undefined,
   };
 }
@@ -77,7 +81,14 @@ export function runProcess(
   opts: { cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal },
 ): Promise<ProcessResult> {
   return new Promise((resolve) => {
-    const child = spawn(cmd.bin, cmd.args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(cmd.bin, cmd.args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] });
+    } catch (err) {
+      // spawn throws synchronously for E2BIG and invalid arguments; that is a failed attempt, not a crash.
+      resolve({ exitCode: null, stdout: "", stderr: "", spawnError: (err as Error).message });
+      return;
+    }
     let stdout = "";
     let stderr = "";
     let killTimer: NodeJS.Timeout | undefined;

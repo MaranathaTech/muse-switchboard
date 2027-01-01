@@ -131,13 +131,16 @@ export class Router {
     };
     const fit = (l: Lane) => fitScore(laneQuality(l.provider, l.model), req.task);
     const tp = this.opts.taskPriority?.() ?? {};
-    const listed = (req.task ?? []).map((t) => tp[t]).find((l) => l?.length);
+    const listed = (req.task ?? []).map((t) => (Object.hasOwn(tp, t) ? tp[t] : undefined)).find((l) => Array.isArray(l) && l.length);
+    const healthPenalty = (l: Lane) => (this.opts.ledger.lastFailed(l.key) ? 1 : 0);
+    // A listed provider whose last attempt failed drops behind every healthy one, so a saved order can
+    // never pin all work to a broken provider.
     const listRank = (l: Lane) => {
       if (!listed) return 0;
       const i = listed.indexOf(l.provider.id);
-      return i === -1 ? listed.length : i;
+      if (i === -1) return listed.length;
+      return healthPenalty(l) ? listed.length + 1 : i;
     };
-    const healthPenalty = (l: Lane) => (this.opts.ledger.lastFailed(l.key) ? 1 : 0);
     const byTier = (x: Lane, y: Lane) => tierRank(x) - tierRank(y);
     const byFit = (x: Lane, y: Lane) => fit(y) - fit(x);
     const [first, second] = (req.strategy ?? this.opts.strategy()) === "best_fit" ? [byFit, byTier] : [byTier, byFit];

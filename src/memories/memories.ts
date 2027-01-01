@@ -47,7 +47,8 @@ export class MemoryIndex {
     if (terms.length) {
       const hits: Found[] = [];
       for (const f of found) {
-        const text = await readFile(f.file, "utf8");
+        // Match against the redacted text only: matching raw text would let a query guess a secret.
+        const text = redactSecrets(await readFile(f.file, "utf8"));
         const hay = `${f.memory.title}\n${f.memory.description ?? ""}\n${text}`.toLowerCase();
         if (terms.every((t) => hay.includes(t))) hits.push({ ...f, memory: { ...f.memory, snippet: snippet(text, terms[0]) } });
       }
