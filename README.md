@@ -7,6 +7,13 @@ Ollama models. It uses **the free and subscription tiers of accounts you sign in
 keys**. The one exception is opt-in: mtcode bills its own keys per token, and the switchboard never
 sees them.
 
+**It scales across a fleet.** Every spare computer you own can join as a worker. Muse still
+connects to one switchboard, the hub, which spreads work over all of them: tasks run in parallel on
+each machine's CPU, memory and GPU, every machine's local models become free extra capacity, and
+coding work runs on whichever machine has the project. Muse is no longer limited to what its own VM
+or a single computer can do. (More machines add capacity, not subscription quota: one account is one
+quota however many machines use it.) See [A fleet of machines](#a-fleet-of-machines).
+
 **Platforms: Linux and macOS only, for now.** Windows, including WSL, is not supported; the
 installer stops on anything else.
 
@@ -17,8 +24,10 @@ installer stops on anything else.
  Tailscale Serve   https://<machine>.<tailnet>.ts.net/mcp   (tailnet only; Funnel optional)
       │
       ▼
- muse-switchboard  (this machine, Linux or macOS, 127.0.0.1:8790)
+ muse-switchboard hub  (this machine, Linux or macOS, 127.0.0.1:8790)
       │  quota ledger · router · failover · task queue
+      ├── worker switchboards on your other machines, over the tailnet (optional)
+      │     mac-mini: claude@mac-mini, ollama@mac-mini:…   laptop: codex@laptop, …
       ├── agy           free    Antigravity CLI, free Google account (weekly quota)
       ├── opencode      free    Zen "-free" models, no account (one shared daily quota)
       ├── grok          free    Grok Build, formerly Cursor (limited free X tier)
