@@ -44,11 +44,17 @@ PORT="${PORT%\"}"
 PORT="${PORT#\'}"
 PORT="${PORT%\'}"
 PORT="${PORT:-8790}"
+# /health shows task counts only with the token. Only the health command gets it, and curl reads it from stdin, never argv.
+SB_HEALTH_TOKEN="$(sed -n 's/^SWITCHBOARD_TOKEN=//p' "$CONF_ENV" 2>/dev/null | tail -n 1)"
+SB_HEALTH_TOKEN="${SB_HEALTH_TOKEN#\"}"
+SB_HEALTH_TOKEN="${SB_HEALTH_TOKEN%\"}"
+SB_HEALTH_TOKEN="${SB_HEALTH_TOKEN#\'}"
+SB_HEALTH_TOKEN="${SB_HEALTH_TOKEN%\'}"
 
 INSTALL_CMD="${SB_INSTALL_CMD:-npm ci --no-audit --no-fund}"
 BUILD_CMD="${SB_BUILD_CMD:-npm run build}"
 TEST_CMD="${SB_TEST_CMD:-npm test}"
-HEALTH_CMD="${SB_HEALTH_CMD:-curl -fsS --max-time 5 http://127.0.0.1:$PORT/health}"
+HEALTH_CMD="${SB_HEALTH_CMD:-printf 'Authorization: Bearer %s\\n' \"\$SB_HEALTH_TOKEN\" | curl -fsS --max-time 5 -H @- http://127.0.0.1:$PORT/health}"
 HEALTH_TRIES="${SB_HEALTH_TRIES:-30}"
 IDLE_CMD="${SB_IDLE_CMD:-$HEALTH_CMD}"
 IDLE_POLL="${SB_IDLE_POLL:-10}"
@@ -157,7 +163,7 @@ step_args() {
 healthy_as() { # healthy_as <version>: the running service reports exactly this version
   local i
   for ((i = 0; i < HEALTH_TRIES; i++)); do
-    bash -c "$HEALTH_CMD" 2>/dev/null | SB_WANT="$1" node -e '
+    SB_HEALTH_TOKEN="$SB_HEALTH_TOKEN" bash -c "$HEALTH_CMD" 2>/dev/null | SB_WANT="$1" node -e '
       let s = "";
       process.stdin.on("data", (d) => (s += d)).on("end", () => {
         try { process.exit(JSON.parse(s).version === process.env.SB_WANT ? 0 : 1); } catch { process.exit(1); }
@@ -175,7 +181,7 @@ wait_for_idle() {
   local waited=0 out
   status running "waiting for idle"
   while :; do
-    out="$(bash -c "$IDLE_CMD" 2>/dev/null)"
+    out="$(SB_HEALTH_TOKEN="$SB_HEALTH_TOKEN" bash -c "$IDLE_CMD" 2>/dev/null)"
     if [[ -z "$out" ]] || printf '%s' "$out" | node -e '
       let s = "";
       process.stdin.on("data", (d) => (s += d)).on("end", () => {

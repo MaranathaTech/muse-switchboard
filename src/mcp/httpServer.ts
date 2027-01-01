@@ -11,6 +11,46 @@ import { buildMcpServer } from "./tools.js";
 export interface HttpOptions {
   token: string;
   maxPromptChars: number;
+  /** Window for 401 logging: one summary warn per window, and at most rejectLogLines request lines. */
+  rejectLogWindowMs?: number;
+  rejectLogLines?: number;
+}
+
+/** Browsers send Origin; only pages on this machine or the tailnet may call. No Origin (Muse, curl) is allowed. */
+function originAllowed(origin: string | undefined): boolean {
+  if (origin === undefined) return true;
+  let host: string;
+  try {
+    host = new URL(origin).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host.endsWith(".ts.net");
+}
+
+/** Counts 401s per window so a flood cannot fill the log: capped request lines, one summary warn. */
+class RejectLog {
+  private count = 0;
+  private suppressed = 0;
+  private timer?: NodeJS.Timeout;
+
+  constructor(private readonly windowMs: number, private readonly maxLines: number) {}
+
+  /** Records a 401; returns whether its request line may be logged. */
+  record(): boolean {
+    if (!this.timer) this.timer = setTimeout(() => this.flush(), this.windowMs).unref();
+    this.count++;
+    if (this.count <= this.maxLines) return true;
+    this.suppressed++;
+    return false;
+  }
+
+  private flush(): void {
+    log.warn("rejected unauthenticated requests", { count: this.count, suppressedLines: this.suppressed, windowMs: this.windowMs });
+    this.count = 0;
+    this.suppressed = 0;
+    this.timer = undefined;
+  }
 }
 
 /** The JSON-RPC method of an MCP request, plus the tool name for tools/call; never arguments. */
@@ -32,10 +72,14 @@ function rpcOne(msg: unknown): string | undefined {
 
 export function createHttpServer(sb: Switchboard, opts: HttpOptions): Server {
   const rpcs = new WeakMap<ServerResponse, string>();
+  const rejects = new RejectLog(opts.rejectLogWindowMs ?? 60_000, opts.rejectLogLines ?? 60);
+  const authorized = (req: IncomingMessage) => {
+    const token = bearerToken(req);
+    return !!token && tokensEqual(token, opts.token);
+  };
 
   async function handleMcp(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const token = bearerToken(req);
-    if (!token || !tokensEqual(token, opts.token)) {
+    if (!authorized(req)) {
       res.setHeader("www-authenticate", 'Bearer realm="muse-switchboard"');
       throw new HttpError(401, "Invalid or missing bearer token");
     }
@@ -57,38 +101,51 @@ export function createHttpServer(sb: Switchboard, opts: HttpOptions): Server {
   }
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!originAllowed(req.headers.origin)) throw new HttpError(403, "Origin not allowed");
     const url = new URL(req.url ?? "/", "http://switchboard");
-    if (url.pathname === "/health" && req.method === "GET") return sendJson(res, 200, { ok: true, version: VERSION, tasks: sb.tasks.stats() });
+    if (url.pathname === "/health" && req.method === "GET") {
+      // The version stays public: released updaters read it without a token to confirm an upgrade.
+      const body = authorized(req) ? { ok: true, version: VERSION, tasks: sb.tasks.stats() } : { ok: true, version: VERSION };
+      return sendJson(res, 200, body);
+    }
     if (url.pathname === "/mcp") return handleMcp(req, res);
     throw new HttpError(404, "Not found");
   }
 
   return createServer((req, res) => {
     const started = Date.now();
+    // Only the path is ever logged: a query string could carry a token.
+    let path = "/";
+    try {
+      path = new URL(req.url ?? "/", "http://switchboard").pathname.slice(0, 200);
+    } catch {
+      path = "(invalid)";
+    }
     res.on("finish", () => {
-      // Tailscale Serve adds the caller's tailnet login; it is absent for local and Funnel requests.
-      const peer = req.headers["tailscale-user-login"];
+      if (res.statusCode === 401 && !rejects.record()) return;
+      // Tailscale Serve adds the caller's tailnet login, but any caller can send this header
+      // (local, Funnel), so it is logged as a claim and never used for authorization.
+      const claimedPeer = req.headers["tailscale-user-login"];
       log.info("request", {
         method: req.method,
-        path: new URL(req.url ?? "/", "http://switchboard").pathname,
+        path,
         status: res.statusCode,
         ms: Date.now() - started,
         rpc: rpcs.get(res),
-        peer: typeof peer === "string" ? peer.slice(0, 200) : undefined,
+        claimedPeer: typeof claimedPeer === "string" ? claimedPeer.slice(0, 200) : undefined,
       });
     });
     route(req, res).catch((err: unknown) => {
       if (res.headersSent) {
-        log.error("request failed after response started", { path: req.url, error: String(err) });
+        log.error("request failed after response started", { path, error: String(err) });
         res.end();
         return;
       }
       if (err instanceof HttpError) {
-        if (err.status === 401) log.warn("rejected unauthenticated request", { path: req.url });
         sendJson(res, err.status, { error: err.message });
         return;
       }
-      log.error("request failed", { path: req.url, error: err instanceof Error ? err.message : String(err) });
+      log.error("request failed", { path, error: err instanceof Error ? err.message : String(err) });
       sendJson(res, 500, { error: "Internal error" });
     });
   });

@@ -303,7 +303,7 @@ Environment (`~/.config/muse-switchboard/env` for the service):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SWITCHBOARD_TOKEN` | required | Bearer token, at least 32 characters (`node dist/cli.js token`) |
+| `SWITCHBOARD_TOKEN` | required | Bearer token: at least 32 printable ASCII characters, no spaces, at least 10 distinct (`node dist/cli.js token`) |
 | `SWITCHBOARD_HOST` / `SWITCHBOARD_PORT` | `127.0.0.1` / `8790` | Listen address. Keep it on loopback; Tailscale Serve/Funnel proxies to it |
 | `ALLOWED_ROOTS` | `$HOME` | Comma-separated directories `delegate` may work in |
 | `SWITCHBOARD_MACHINE_NAME` | hostname | This machine's name in a fleet |
@@ -439,6 +439,11 @@ What the switchboard enforces:
   worker's token and anything shaped like a secret are redacted.
 - **Values that look like flags are refused.** A model or session id starting with `-` never
   reaches a CLI.
+- **Browsers from other sites are refused.** A request carrying an `Origin` header that is not
+  loopback or `*.ts.net` gets a 403. Muse, curl and fleet hubs send no `Origin` and are unaffected.
+- **`/health` says little without the token.** It returns `ok` and the version to anyone who can
+  reach it; task counts need the bearer token. Logs record paths, never query strings, and a flood
+  of bad tokens is summarized once a minute.
 
 What it cannot promise, because the agents are the vendors' own CLIs running as you:
 

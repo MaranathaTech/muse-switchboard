@@ -7,6 +7,18 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Security
+- HTTP front door (hardening round 15):
+  - Logs record the request path only, never the query string, so a token put in a URL is not
+    written to the log. 401s no longer get their own warn line: a flood logs at most 60 request
+    lines a minute and one "rejected unauthenticated requests" warn with the count.
+  - `/health` without the token returns only `ok` and the version; task counts need the bearer
+    token. The updater reads the token from the service's env file and passes it to curl on stdin.
+  - A request with an `Origin` header that is not loopback or `*.ts.net` gets a 403, so web pages
+    cannot call the switchboard from a browser. Requests without `Origin` (Muse, curl, fleet hubs)
+    are unaffected.
+  - `SWITCHBOARD_TOKEN` must be printable ASCII with no spaces and at least 10 distinct characters,
+    as well as 32 long; the error says to run `node dist/cli.js token`.
+  - The Tailscale login header is logged as `claimedPeer`, since any caller can send it.
 - A failed write task no longer fails over to a second agent, locally or across the fleet (the first
   may have edited files); only an agent that never started fails over. The error says the tree may be
   partly edited. Read-only agent mode still fails over.

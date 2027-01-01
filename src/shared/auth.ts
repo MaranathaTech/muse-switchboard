@@ -17,10 +17,13 @@ export function bearerToken(req: IncomingMessage): string | undefined {
   return match?.[1];
 }
 
+export const MIN_TOKEN_DISTINCT = 10;
+
 export function assertStrongToken(name: string, value: string | undefined): string {
-  if (!value || value.length < MIN_TOKEN_LENGTH) {
+  const printable = new RegExp(`^[\\x21-\\x7e]{${MIN_TOKEN_LENGTH},}$`);
+  if (!value || !printable.test(value) || new Set(value).size < MIN_TOKEN_DISTINCT) {
     throw new Error(
-      `${name} must be set to a random secret of at least ${MIN_TOKEN_LENGTH} characters (try: openssl rand -hex 32)`,
+      `${name} must be a random secret of at least ${MIN_TOKEN_LENGTH} printable ASCII characters with no spaces and at least ${MIN_TOKEN_DISTINCT} different characters (generate one with: node dist/cli.js token)`,
     );
   }
   return value;

@@ -232,4 +232,27 @@ describe("scripts/self-update.sh safety", () => {
     await runScript([app, state], { XDG_CONFIG_HOME: xdg });
     expect(await readFile(path.join(state, "update-step.log"), "utf8")).toContain("== health port: 8791");
   });
+
+  it("sends the service token to /health on stdin, never in curl's arguments", async () => {
+    const xdg = path.join(base, "xdg");
+    await mkdir(path.join(xdg, "muse-switchboard"), { recursive: true });
+    await writeFile(path.join(xdg, "muse-switchboard/env"), "SWITCHBOARD_PORT=8792\nSWITCHBOARD_TOKEN='tok-0123456789abcdefghijklmnopqrstu'\n");
+    const bin = path.join(base, "bin");
+    await mkdir(bin);
+    const record = path.join(base, "curl.log");
+    // A stand-in curl: records its arguments and config on stdin, then answers as the updated service.
+    await writeFile(
+      path.join(bin, "curl"),
+      `#!/bin/bash\n{ echo "ARGS $*"; echo "STDIN $(cat)"; } >> "${record}"\ncat package.json\n`,
+    );
+    await chmod(path.join(bin, "curl"), 0o755);
+    const env = scriptEnv({ XDG_CONFIG_HOME: xdg, PATH: `${bin}:${process.env.PATH}` });
+    delete env.SB_HEALTH_CMD;
+    await run("/bin/bash", [SCRIPT, app, state], { env });
+    expect(await readStatus()).toMatchObject({ state: "succeeded" });
+    const log = await readFile(record, "utf8");
+    expect(log).toContain("http://127.0.0.1:8792/health");
+    expect(log).toContain("STDIN Authorization: Bearer tok-0123456789abcdefghijklmnopqrstu");
+    expect(log.split("\n").filter((l) => l.startsWith("ARGS")).join("\n")).not.toContain("tok-");
+  });
 });

@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadConfig, mergeProviders } from "../../src/config.js";
 
-const TOKEN = "x".repeat(32);
+const TOKEN = "0123456789abcdefghijklmnopqrstuv";
 
 async function tmp(): Promise<string> {
   return mkdtemp(path.join(os.tmpdir(), "sbcfg-"));
@@ -41,6 +41,9 @@ describe("mergeProviders", () => {
 describe("loadConfig", () => {
   it("requires a strong token", async () => {
     await expect(loadConfig({ SWITCHBOARD_TOKEN: "short", SWITCHBOARD_CONFIG: "" })).rejects.toThrow(/SWITCHBOARD_TOKEN/);
+    for (const weak of ["x".repeat(40), "ab".repeat(30), "0123456789abcdef 0123456789abcdef", "0123456789abcdefghijklmnopqrstu\u00e9"]) {
+      await expect(loadConfig({ SWITCHBOARD_TOKEN: weak, SWITCHBOARD_CONFIG: "" })).rejects.toThrow(/node dist\/cli\.js token/);
+    }
   });
 
   it("loads env and file settings with safe defaults", async () => {

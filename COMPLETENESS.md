@@ -5,6 +5,7 @@ Status of muse-switchboard as of 2026-12-31.
 ## Built
 
 - MCP server over Streamable HTTP with bearer-token auth, published on the tailnet with Tailscale Serve (Funnel optional).
+- HTTP front door hardening: path-only logs, rate-limited 401 logging, token-gated `/health` task counts, foreign-`Origin` refusal, token strength check.
 - Tools: `switchboard_providers`, `ask`, `delegate` (agent/write, session resume), `fanout`,
   `get_task`, `cancel_task`, `list_tasks`, `task_updates`, `list_projects`.
 - Router:

@@ -83,10 +83,35 @@ describe("MCP over HTTP", () => {
   beforeAll(() => start([]));
   afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
-  it("serves an unauthenticated health check", async () => {
+  it("serves a health check that shows task counts only with the token", async () => {
     const res = await fetch(`${baseUrl}/health`);
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ ok: true, tasks: { running: expect.any(Number), queued: expect.any(Number) } });
+    const open = await res.json();
+    // The version stays public: a released updater reads it, without a token, to confirm an upgrade.
+    expect(open).toEqual({ ok: true, version: expect.any(String) });
+    const authed = await fetch(`${baseUrl}/health`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    expect(await authed.json()).toMatchObject({ ok: true, version: expect.any(String), tasks: { running: expect.any(Number), queued: expect.any(Number) } });
+    const wrong = await fetch(`${baseUrl}/health`, { headers: { authorization: `Bearer ${"w".repeat(48)}` } });
+    expect(await wrong.json()).toEqual({ ok: true, version: expect.any(String) });
+  });
+
+  it("refuses browser origins other than loopback and the tailnet, and allows requests with no Origin", async () => {
+    const post = (origin?: string) =>
+      fetch(`${baseUrl}/health`, { headers: origin ? { origin } : {} });
+    expect((await post("https://evil.example")).status).toBe(403);
+    expect((await post("null")).status).toBe(403);
+    expect((await post("https://evil.example.ts.net.attacker.com")).status).toBe(403);
+    expect((await post()).status).toBe(200);
+    expect((await post("https://thinkstation.tailaff259.ts.net")).status).toBe(200);
+    expect((await post("http://localhost:5173")).status).toBe(200);
+    expect((await post("http://127.0.0.1:8790")).status).toBe(200);
+    expect((await post("http://[::1]:8790")).status).toBe(200);
+    const mcp = await fetch(`${baseUrl}/mcp`, {
+      method: "POST",
+      body: "{}",
+      headers: { "content-type": "application/json", authorization: `Bearer ${TOKEN}`, origin: "https://evil.example" },
+    });
+    expect(mcp.status).toBe(403);
   });
 
   it("rejects missing and wrong tokens", async () => {
@@ -106,17 +131,20 @@ describe("MCP over HTTP", () => {
       const client = await connect();
       await call(client, "ask", { prompt: "secret prompt text", provider: "primary" });
       await client.close();
-      await fetch(`${baseUrl}/mcp`, { method: "POST", body: "{}", headers: { "content-type": "application/json", "tailscale-user-login": "someone@example.com" } });
+      await fetch(`${baseUrl}/mcp?token=leaked-query-value`, { method: "POST", body: "{}", headers: { "content-type": "application/json", "tailscale-user-login": "someone@example.com" } });
     } finally {
       spy.mockRestore();
     }
     const requests = lines.filter((l) => l.includes('"msg":"request"')).map((l) => JSON.parse(l));
     expect(requests).toContainEqual(expect.objectContaining({ method: "POST", path: "/mcp", status: 200, rpc: "tools/call ask" }));
-    expect(requests).toContainEqual(expect.objectContaining({ status: 401, peer: "someone@example.com" }));
+    expect(requests).toContainEqual(expect.objectContaining({ status: 401, path: "/mcp", claimedPeer: "someone@example.com" }));
+    expect(requests.some((r) => "peer" in r)).toBe(false);
     expect(requests.every((r) => typeof r.ms === "number")).toBe(true);
     const all = lines.join("");
     expect(all).not.toContain(TOKEN);
     expect(all).not.toContain("secret prompt text");
+    expect(all).not.toContain("leaked-query-value");
+    expect(lines.some((l) => l.includes("rejected unauthenticated request"))).toBe(false);
   });
 
   it("lists the tools", async () => {
@@ -442,5 +470,42 @@ describe("browsing with writes off", () => {
     const noWrite = await call(client, "ask", { prompt: "x", browser: "headless" });
     expect(noWrite).toMatchObject({ isError: true, body: { error: expect.stringMatching(/SWITCHBOARD_ALLOW_WRITE/) } });
     await client.close();
+  });
+});
+
+describe("rejected-request logging under a flood", () => {
+  let flood: Server;
+  let floodUrl: string;
+  beforeAll(async () => {
+    await start([]);
+    flood = createHttpServer(app.switchboard, { token: TOKEN, maxPromptChars: 1000, rejectLogWindowMs: 400, rejectLogLines: 5 });
+    await new Promise<void>((r) => flood.listen(0, "127.0.0.1", r));
+    floodUrl = `http://127.0.0.1:${(flood.address() as AddressInfo).port}`;
+  });
+  afterAll(async () => {
+    await new Promise<void>((r) => flood.close(() => r()));
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+
+  it("caps 401 request lines per window and sums the rest in one warn", async () => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    try {
+      for (let i = 0; i < 12; i++) {
+        const res = await fetch(`${floodUrl}/mcp?i=${i}`, { method: "POST", body: "{}", headers: { "content-type": "application/json" } });
+        expect(res.status).toBe(401);
+      }
+      await new Promise((r) => setTimeout(r, 600));
+    } finally {
+      spy.mockRestore();
+    }
+    const parsed = lines.map((l) => JSON.parse(l));
+    expect(parsed.filter((l) => l.msg === "request" && l.status === 401)).toHaveLength(5);
+    const warns = parsed.filter((l) => l.msg === "rejected unauthenticated requests");
+    expect(warns).toEqual([expect.objectContaining({ level: "warn", count: 12, suppressedLines: 7 })]);
+    expect(lines.join("")).not.toContain("?i=");
   });
 });
