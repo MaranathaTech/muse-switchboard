@@ -101,8 +101,8 @@ const BUILTINS: Builtin[] = [
   },
   {
     // The mtcode kit keeps its own provider keys (Z.ai, Fireworks, OpenRouter) and bills per token; the
-    // switchboard never sees them. Headless mode refuses every approval prompt, pushes and gh writes,
-    // while the kit's mail and GitHub MCP servers stay readable.
+    // switchboard never sees them. Headless mode refuses every approval prompt; write mode may push a
+    // branch and open a pull request, never protected branches, force pushes, merges or deletes.
     id: "mtcode",
     label: "mtcode kit (your OpenCode setup: GLM via Z.ai/Fireworks, pay per token)",
     bin: "mtcode",

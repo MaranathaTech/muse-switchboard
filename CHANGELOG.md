@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- mtcode's write mode may push its branch and open a pull request (with the matching kit release).
+  Protected branches, force pushes, merges, deletes and repo settings stay refused, and read-only
+  work never pushes.
+
 ### Security
 - A model or session id starting with `-` is refused; it could reach a CLI as an extra option
   (for example opencode's `--auto`, which approves permission prompts).

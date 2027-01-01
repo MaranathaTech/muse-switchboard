@@ -63,8 +63,9 @@ Provider plans change often. This list was checked on 2026-12-31. `switchboard_p
   - opencode runs as a private server with an empty config.
   - The exception is mtcode, which keeps your kit's MCP servers so its agents can read mail and
     GitHub. It runs in the kit's headless mode (`MTCODE_HEADLESS=1`): anything that would ask you
-    is refused, and `git push` and GitHub CLI writes are refused, so it can read but not send,
-    push or change anything outside the project.
+    is refused. In write mode it may push branches and open pull requests, but never push to a
+    protected branch (`main`, `master`, `dev`, `develop`, `prod`, `production`), force-push,
+    merge, delete or change repo settings. Read-only work never pushes.
 - **Quota ledger.** Every request is counted in rolling minute, hour, day and 30-day windows,
   persisted in `~/.local/state/muse-switchboard/ledger.json`. A lane at its configured limit is
   skipped before it can error.
@@ -277,8 +278,10 @@ file (`"openrouter": { "limits": { "perDay": 1000 } }`) if yours is higher.
 
 The switchboard always runs it in the kit's headless mode (`MTCODE_HEADLESS=1`), with the kit's
 `chat` agent for `ask`, `plan` for read-only `delegate` and `auto-build` for write-mode coding. Its agents can read
-your mail and GitHub through the kit's MCP servers, but anything that would ask you is refused, and
-so are `git push` and GitHub CLI writes.
+your mail and GitHub through the kit's MCP servers, and anything that would ask you is refused.
+Write-mode coding may push its branch and open a pull request; protected branches, force pushes,
+merges, deletes and repo settings stay off limits, so a person still reviews everything before it
+lands.
 
 ## Configuration
 
@@ -358,7 +361,8 @@ With `SWITCHBOARD_BROWSER` set, `ask` and write-mode `delegate` take `browser: "
 - Real Chrome runs with your logins, so only allow it if you're comfortable with that. New sites and
   consequential actions may wait for your approval in Chrome, so a task can stall until it times
   out if nobody is at the machine.
-- The kit browses through its `auto-build` agent, still headless (no pushes, no approval prompts).
+- The kit browses through its `auto-build` agent, still headless (no approval prompts; only the
+  branch pushes and pull requests described above).
   Claude keeps `--strict-mcp-config`, so your other MCP servers stay out.
 - Read-only `delegate` cannot browse. Browsing calls skip the 90-second per-attempt limit; the
   task's own timeout still applies.
