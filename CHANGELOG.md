@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.1] - 2027-01-01
+
+### Fixed
+- The fleet tests no longer hard-code the version, which failed the 1.1.0 release build.
+
 ## [1.1.0] - 2027-01-01
 
 ### Changed
