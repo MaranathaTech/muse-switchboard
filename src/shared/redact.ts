@@ -45,7 +45,12 @@ const ASSIGNMENT =
 const PASS_ASSIGNMENT =
   /(?<![A-Za-z0-9])((?:[A-Za-z0-9]+_)*(?:PASSWORD|PASSWD|PASSPHRASE|PASS)(?:_[A-Za-z0-9_]*)?)(\s*[=:]\s*)(?!\[redacted)(['"]?)([^\s'"]{4,})\3/gi;
 // A dotted identifier such as `items.length;` is code, not a secret.
-const CODE_EXPRESSION = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+[;,)]*$/;
+const CODE_EXPRESSION = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+[;,)\]]*$/;
+// Config placeholders name a secret without holding one: {env:X}, ${X}, ${{ secrets.X }}, $X.
+const PLACEHOLDER = /^(\{env:|\$\{|\{\{|\$[A-Za-z_])/;
+/** A key that only says "auth" (AuthenticationSchemes, authMode) is as often a setting as a secret. */
+const AUTH_ONLY_KEY = /auth/i;
+const STRONG_KEY = /SECRET|PASS|TOKEN|API_?KEY|PRIVATE_KEY|ACCESS_KEY|BEARER/i;
 const JSON_SECRET = new RegExp(`("[A-Za-z0-9_ -]*(?:${KEY_WORDS})[A-Za-z0-9_ -]*"\\s*:\\s*")([^"]{8,})"`, "gi");
 const SINGLE_QUOTED_SECRET = new RegExp(`('[A-Za-z0-9_ -]*(?:${KEY_WORDS})[A-Za-z0-9_ -]*'\\s*:\\s*')([^']{4,})'`, "gi");
 const BEARER = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi;
@@ -56,7 +61,8 @@ const KEY_HEADER = /\b((?:x-api-key|api-key|x-auth-token)\s*:\s*)\S{12,}/gi;
 const AWS_SECRET = /\b((?:aws[_ ]?)?secret(?:[_ ]?access)?(?:[_ ]?key)?\s*[:=]?\s*['"]?)[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+])/gi;
 // "my NAS password is Nas!Pass2026": only values that contain a digit or a symbol, so prose such as
 // "the password is stored in the keychain" is left alone.
-const PROSE_PASSWORD = /\b(password|passphrase|passcode|pin)\b([^\n]{0,40}?(?:\bis\b|[:=]))(\s*)(\S{4,})/gi;
+// The gap never crosses a sentence end (". ") or a line, so a later sentence is never taken as the value.
+const PROSE_PASSWORD = /\b(password|passphrase|passcode|pin)\b((?:(?![.!?]\s)[^\n]){0,40}?(?:\bis\b|[:=]))(\s*)(\S{4,})/gi;
 // user:password@host, where the password may itself contain "@": everything up to the last "@" before the path.
 const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)([^\s/]+)@(?=[^\s@/]+)/gi;
 
@@ -73,7 +79,12 @@ export function redactSecrets(text: string): string {
     .replace(KEY_HEADER, `$1${REDACTED}`)
     .replace(AWS_SECRET, `$1${REDACTED}`)
     .replace(PASS_ASSIGNMENT, `$1$2${REDACTED}`)
-    .replace(ASSIGNMENT, (all, key: string, sep: string, q: string, value: string) => (CODE_EXPRESSION.test(value) ? all : `${key}${sep}${REDACTED}`))
+    .replace(ASSIGNMENT, (all, key: string, sep: string, q: string, value: string) => {
+      if (CODE_EXPRESSION.test(value) || PLACEHOLDER.test(value)) return all;
+      // Under an auth-only key, redact only values that look like credentials (they carry a digit).
+      if (AUTH_ONLY_KEY.test(key) && !STRONG_KEY.test(key) && !/\d/.test(value)) return all;
+      return `${key}${sep}${REDACTED}`;
+    })
     .replace(URL_PASSWORD, `$1${REDACTED}@`)
     .replace(PROSE_PASSWORD, (all, word: string, gap: string, space: string, value: string) =>
       value.includes("[redacted") || !/[^A-Za-z]/.test(value.replace(/[.,;!?)]+$/, "")) ? all : `${word}${gap}${space}${REDACTED}`,

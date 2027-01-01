@@ -100,3 +100,31 @@ describe("scrub and loose fleet tokens", () => {
     expect(looseTokens('[{"name":"Bad Name","url":"x","token": "' + "t".repeat(40) + '"}, {"token":"' + "u".repeat(40) + '"}]')).toEqual(["t".repeat(40), "u".repeat(40)]);
   });
 });
+
+describe("redactSecrets keeps code and notes readable", () => {
+  it("leaves auth-named identifiers, placeholders and prose labels alone", () => {
+    for (const text of [
+      "[Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme)]",
+      'apiKey: "{env:MTCODE_ZAI_API_KEY}"',
+      "Auth: cookie session, refreshed hourly",
+      "authMode = interactive",
+      "token: ${{ secrets.GITHUB_TOKEN }}",
+    ]) expect(redactSecrets(text), text).toBe(text);
+  });
+
+  it("still redacts credential-looking values under auth and token names", () => {
+    for (const [text, leak] of [
+      ["AUTH_TOKEN=9f8e7d6c5b4a39281706", "9f8e7d6c5b4a39281706"],
+      ["auth: Zx81kQ0pL2mN7vB4cX9s", "Zx81kQ0pL2mN7vB4cX9s"],
+      ['"token": "abcd1234efgh5678ijkl"', "abcd1234efgh5678ijkl"],
+    ]) expect(redactSecrets(text), text).not.toContain(leak);
+  });
+});
+
+describe("prose password rule", () => {
+  it("does not reach across a sentence into the next one", () => {
+    const text = "The password lives in `wp_options`. Transport is smtp.example.com:587";
+    expect(redactSecrets(text)).toBe(text);
+    expect(redactSecrets("My NAS password is Nas!Pass2026")).not.toContain("Nas!Pass2026");
+  });
+});

@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Redaction keeps memories readable: config placeholders (`{env:X}`, `${X}`) and auth-named settings
+  without a digit (`AuthenticationSchemes = …`, `Auth: cookie session`) are left alone, and the prose
+  password rule no longer reaches into the next sentence. Credential-looking values are still redacted.
+
 ### Security
 - Memories (content, snippets, titles, descriptions) and failed model-discovery errors are scrubbed
   of the switchboard and fleet tokens verbatim, as answers already were. Fleet tokens are still
