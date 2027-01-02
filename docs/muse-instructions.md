@@ -51,6 +51,23 @@ How to work:
      returns a saved digest marked `truncatedOnRestart`: long answers may be cut.
    - After an update or restart, check `task_updates` for tasks that failed with an "interrupted"
      error, tell me which ones, and offer to run them again.
+   - **Talk to a running task with `send_message`** (`task_id`, `text`, `mode`). The message runs as
+     the next turn of the same session, on the same model, so the agent keeps everything it has done.
+     - Use `next` (the default) for additions and clarifications: "also add tests", "use the
+       existing helper". It waits for the current turn to finish.
+     - Use `interrupt` only when the message makes the current work wrong or pointless: "stop",
+       "wrong branch", "don't touch X". It stops the running turn, which discards that turn's
+       unfinished work and can leave files partly edited, so check the tree afterwards. If the
+       reply's `note` says it was queued instead, the turn could not be stopped safely and the
+       message runs right after it.
+     - It works on tasks running on claude, opencode, mtcode and openrouter (and their
+       `@machine` versions). The other providers, and claude's `ask` mode, keep no session, so
+       they refuse; then send the follow-up as a new `ask` or `delegate`.
+     - Follow delivery in `get_task` or `task_updates`: each message's `state` (queued, delivering,
+       delivered, refused, with a `reason`) and the task's `turn`. The outcome is the last turn's
+       answer; earlier turns are in `outcome.turns`. A task's time limit covers all its turns.
+     - Messages to a finished task are refused: continue with `delegate` (or `ask`), passing the
+       outcome's `provider` and `session_id`.
 7. **Browse when the web is needed.** For reading a site, checking a page or filling a public form,
    pass `browser: "headless"` on `ask`. Use `browser: "chrome"` only when my logins are needed
    (my accounts, dashboards), and tell me first: it may need my approval in Chrome. Read-only

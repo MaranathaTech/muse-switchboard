@@ -32,7 +32,8 @@ src/
     catalog.ts        which CLIs are installed, model discovery, Lane construction
   ledger/ledger.ts    rolling-window usage counts and cooldowns, persisted JSON
   router/router.ts    ranking by strategy (best_fit: fit → tier; free_first: tier → fit; then priority → health → LRU) and failover
-  tasks/taskStore.ts  async tasks: progress reports, seq cursor for task_updates, long-poll waits, saved to tasks.json (unfinished ones load as interrupted)
+  tasks/taskStore.ts  async tasks: progress reports, seq cursor for task_updates, long-poll waits, message inbox, saved to tasks.json (unfinished ones load as interrupted)
+  conversation.ts     ask/delegate as turns: the first request, then one resumed turn per send_message
   update/update.ts    check_update (git fetch, behind count, upstream version) and update_switchboard (starts scripts/self-update.sh detached)
   fleet/store.ts      fleet.json (0600): the workers a hub may use
   fleet/fleet.ts      Fleet: polls workers' switchboard_providers, turns them into <id>@<peer> lanes, forwards attempts over MCP
@@ -73,6 +74,13 @@ scripts/              self-update.sh (backup, ff-merge, ci, build, test, restart
   Project files must be regular files inside their project (never symlinks); home sources follow a
   dotfile symlink to a user-owned regular file outside `NEVER_FOLLOW_INTO`. Every read goes
   through `readPinned` (O_NOFOLLOW, same dev and inode as the scan saw).
+- **Messages** (`send_message`). `TaskStore.post` holds a per-task inbox; the text stays in memory and
+  is never logged or saved. `conversation()` runs follow-up turns on the same lane with the session
+  id (`resumeArgs`), never failing over. `resumable()` says whether a mode keeps a session (not with
+  `--no-session-persistence`).
+  - An interrupt aborts only the turn's controller, so it needs the session id early: from
+    `sessionIdArgs`, which claude gets as `--session-id`, or streamed from opencode-jsonl output.
+  - Fleet turns are forwarded (`Fleet.sendMessage`) and mirrored through `RouteRequest.hooks`.
 - **State files** are read defensively: a bad fleet.json, journal or settings.json logs a warning and
   never stops startup (cli.ts's startup chain has a `.catch`); settings load is held to
   `set_routing`'s limits. The state dir is 0700.

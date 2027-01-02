@@ -34,6 +34,8 @@ export interface ProviderSpec {
   modelArgs?: string[];
   /** Appended when resuming a session; `{session}` is substituted. */
   resumeArgs?: string[];
+  /** Starts a new session under an id the switchboard picks (`{session}`), so the id is known before the run ends. */
+  sessionIdArgs?: string[];
   defaultModel?: string;
   models?: string[];
   /** Run `bin ...args` and keep every line matching `pattern` (capture group 1 is the model id). */

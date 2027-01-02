@@ -131,6 +131,8 @@ const MAX_PEER_RESPONSE_BYTES = 16 * 1024 * 1024;
 const CANCEL_ALL_CAP_MS = 3_000;
 const SESSION_ID = /^(?!-)[A-Za-z0-9_-]{1,100}$/;
 const POLL_WAIT_SECONDS = 50;
+/** What an MCP server says about a tool it doesn't have: a worker from before send_message. */
+const OLDER_WORKER = /tool send_message not found/i;
 const FAILURES: ReadonlySet<string> = new Set(["quota", "auth", "unsupported", "error", "unavailable", "timeout", "aborted"]);
 
 /** Other switchboards this hub can send work to, seen through their own MCP tools. */
@@ -286,7 +288,9 @@ export class Fleet {
       if (taskId) {
         this.remoteTasks.set(handle, { caller, taskId, peer: state.peer.name });
         await this.saveJournal();
+        req.hooks?.remoteTask?.({ peer: state.peer.name, taskId });
       }
+      req.hooks?.remoteView?.(view);
       while (!view.outcome) {
         if (signal.aborted) throw new Error("aborted");
         if (!taskId) return { ok: false, failure: "error", error: `${state.peer.name} returned no task id` };
@@ -294,6 +298,7 @@ export class Fleet {
         r = await this.pollTask(caller, taskId, wait, signal);
         if (r.isError) return refused(state.peer.name, r.body);
         view = r.body as TaskLike;
+        req.hooks?.remoteView?.(view);
         if (signal.aborted) throw new Error("aborted");
         if (view.outcome) break;
         const gap = (this.opts.minPollMs ?? 1000) - (Date.now() - asked);
@@ -308,8 +313,32 @@ export class Fleet {
       // In write mode the worker may have started even if no task id came back: never fail over then.
       return { ok: false, failure: taskId || req.mode !== "ask" ? "error" : "unavailable", error: message };
     } finally {
+      if (taskId) req.hooks?.remoteTask?.(undefined);
       if (this.remoteTasks.delete(handle)) await this.saveJournal();
     }
+  }
+
+  /** Forwards a send_message to a task running on a worker; the worker runs the follow-up turns itself. */
+  async sendMessage(peer: string, taskId: string, text: string, mode: string): Promise<{ ok: true; messageId?: string; state?: string } | { ok: false; error: string }> {
+    const state = this.states.get(peer);
+    if (!state) return { ok: false, error: `${peer} is not in the fleet` };
+    let r: { isError: boolean; body: unknown };
+    try {
+      r = await this.client(state.peer).call("send_message", { task_id: taskId, text, mode });
+    } catch (err) {
+      const message = (err as Error).message.split("\n")[0];
+      return { ok: false, error: OLDER_WORKER.test(message) ? `${peer} runs an older switchboard that can't take messages; update it` : `${peer}: ${message}` };
+    }
+    const body = (r.body ?? {}) as { error?: unknown; message_id?: unknown; state?: unknown };
+    if (r.isError) {
+      const error = typeof body.error === "string" ? body.error : JSON.stringify(r.body).slice(0, 300);
+      return { ok: false, error: OLDER_WORKER.test(error) ? `${peer} runs an older switchboard that can't take messages; update it` : `${peer}: ${error.slice(0, 1000)}` };
+    }
+    return {
+      ok: true,
+      ...(typeof body.message_id === "string" ? { messageId: body.message_id.slice(0, 20) } : {}),
+      ...(typeof body.state === "string" ? { state: body.state } : {}),
+    };
   }
 
   /** get_task is safe to repeat: a dropped connection is retried with backoff for about 2 minutes. */
@@ -376,6 +405,8 @@ interface TaskLike {
   task_id?: string;
   id?: string;
   status?: string;
+  /** Follow-up messages on the worker (send_message), mirrored onto the hub's task. */
+  messages?: unknown;
   outcome?: { ok: boolean; text?: string; error?: string; sessionId?: string; retryAfterMs?: number; attempts?: { outcome: string }[] };
 }
 

@@ -42,6 +42,7 @@ const providerSchema = z.object({
     .optional(),
   modelArgs: argList.optional(),
   resumeArgs: argList.optional(),
+  sessionIdArgs: argList.optional(),
   defaultModel: z.string().max(200).optional(),
   models: z.array(z.string().max(200)).max(200).optional(),
   discover: z.object({ args: argList, pattern: z.string().max(500) }).optional(),

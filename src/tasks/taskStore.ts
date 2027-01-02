@@ -17,12 +17,57 @@ export interface TaskOutcome {
 /** The latest thing a running task reported, for example which provider it is trying. */
 export type TaskProgress = Record<string, unknown>;
 
+export type MessageMode = "next" | "interrupt";
+export type MessageState = "queued" | "delivering" | "delivered" | "refused";
+
+/** A follow-up message from Muse to a running task. Its text never leaves the process: views and saves omit it. */
+export interface InboxMessage {
+  id: string;
+  text: string;
+  mode: MessageMode;
+  state: MessageState;
+  at: string;
+  reason?: string;
+  /** The worker's id for a message forwarded to a fleet worker. */
+  remoteId?: string;
+}
+
+export type MessageView = Pick<InboxMessage, "id" | "state" | "mode" | "at" | "reason">;
+
+/** What a running task does with its messages. Every change bumps the task, so task_updates reports it. */
+export interface TaskInbox {
+  /** The oldest queued message not forwarded to a worker, now delivering; undefined when none waits. */
+  next(): InboxMessage | undefined;
+  delivered(id: string): void;
+  refuse(id: string, reason: string): void;
+  /** Refuses every message still waiting. */
+  refuseQueued(reason: string): void;
+  /** Moves a queued message to the front (an interrupt). */
+  prioritize(id: string): void;
+  /** Mirrors a forwarded message's state from the worker. */
+  update(id: string, patch: { state?: MessageState; reason?: string; remoteId?: string }): void;
+  queued(): InboxMessage[];
+  all(): InboxMessage[];
+  setTurn(turn: number): void;
+}
+
+/** onMessage's answer: refuse (the message is dropped and the caller gets the reason), or a note for the caller. */
+export type MessageDecision = { refuse: string } | { note: string } | void;
+
 export interface TaskSpec {
   kind: string;
   summary: string;
   timeoutMs: number;
-  run: (signal: AbortSignal, report: (progress: TaskProgress) => void) => Promise<TaskOutcome>;
+  run: (signal: AbortSignal, report: (progress: TaskProgress) => void, inbox: TaskInbox) => Promise<TaskOutcome>;
+  /** Present when the task takes follow-up messages: sees each one as it arrives, to refuse, interrupt or forward it. */
+  onMessage?: (message: InboxMessage, inbox: TaskInbox) => MessageDecision | Promise<MessageDecision>;
 }
+
+export const MAX_QUEUED_MESSAGES = 20;
+export const MAX_LIFETIME_MESSAGES = 100;
+
+/** A send_message the store refuses; the text says why and what to do instead. */
+export class MessageError extends Error {}
 
 export interface TaskView {
   id: string;
@@ -40,10 +85,17 @@ export interface TaskView {
   seq: number;
   /** Reloaded after a restart from a saved digest, so long answers may be cut. Full results do not survive restarts. */
   truncatedOnRestart?: boolean;
+  /** The conversation turn running (or last run), once a task has started one. */
+  turn?: number;
+  /** Follow-up messages, oldest first, without their text. */
+  messages?: MessageView[];
 }
 
-interface Task extends Omit<TaskView, "progress"> {
+interface Task extends Omit<TaskView, "progress" | "messages"> {
   progress?: TaskProgress;
+  inbox?: InboxMessage[];
+  /** Messages ever accepted, for the lifetime cap and ids. */
+  posted?: number;
   /** Absent for tasks loaded from disk after a restart. */
   spec?: TaskSpec;
   controller?: AbortController;
@@ -65,6 +117,17 @@ const savedTask = z.object({
   outcome: z.object({ ok: z.boolean(), error: z.string().optional() }).passthrough().optional(),
   truncatedOnRestart: z.boolean().optional(),
   digested: z.boolean().optional(),
+  turn: z.number().int().positive().optional(),
+  // Checked one by one, so a bad message never drops its task.
+  messages: z.array(z.unknown()).optional(),
+});
+
+const savedMessage = z.object({
+  id: z.string().min(1).max(20),
+  state: z.enum(["queued", "delivering", "delivered", "refused"]),
+  mode: z.enum(["next", "interrupt"]),
+  at: z.string().max(40),
+  reason: z.string().max(2000).optional(),
 });
 
 const TERMINAL: ReadonlySet<TaskStatus> = new Set(["succeeded", "failed", "canceled"]);
@@ -127,8 +190,16 @@ export class TaskStore {
         dropped++;
         continue;
       }
-      const { digested, ...saved } = parsed.data;
+      const { digested, messages, ...saved } = parsed.data;
       const t: Task = { ...saved, updatedAt: saved.updatedAt ?? saved.createdAt } as Task;
+      const kept = (messages ?? []).flatMap((m) => {
+        const r = savedMessage.safeParse(m);
+        return r.success ? [{ ...r.data, text: "" } as InboxMessage] : [];
+      });
+      if (kept.length) {
+        t.inbox = kept;
+        t.posted = kept.length;
+      }
       if (digested || saved.truncatedOnRestart) t.truncatedOnRestart = true;
       this.seq = Math.max(this.seq, t.seq);
       if (!isTerminal(t.status)) {
@@ -136,6 +207,7 @@ export class TaskStore {
         t.finishedAt = new Date().toISOString();
         t.outcome = { ok: false, error: INTERRUPTED_ERROR };
         t.progress = undefined;
+        settleMessages(t, "the switchboard restarted before this message was delivered");
         interrupted.push(t);
       }
       this.tasks.set(t.id, t);
@@ -225,7 +297,8 @@ export class TaskStore {
     const maxBytes = this.opts.maxSavedBytes ?? DEFAULT_MAX_SAVED_BYTES;
     const entries = [...this.tasks.values()]
       .sort((x, y) => x.seq - y.seq)
-      .map(({ spec: _s, controller: _c, ...rest }) => {
+      .map(({ spec: _s, controller: _c, inbox, posted: _p, ...task }) => {
+        const rest = inbox?.length ? { ...task, messages: inbox.map(messageView) } : task;
         if (!rest.outcome) return rest as Record<string, unknown>;
         const capped = capStrings(rest.outcome, SAVED_TEXT_CHARS);
         return { ...rest, outcome: capped.value, ...(capped.changed ? { digested: true } : {}) } as Record<string, unknown>;
@@ -286,9 +359,96 @@ export class TaskStore {
       this.queue.splice(this.queue.indexOf(id), 1);
       this.finish(task, "canceled", { ok: false, error: "canceled" });
     } else if (task.status === "running") {
+      if (settleMessages(task, "the task was canceled before this message was delivered")) this.bump(task);
       task.controller?.abort("canceled");
     }
     return view(task);
+  }
+
+  /** Adds a follow-up message to a queued or running task that takes them. */
+  async post(id: string, msg: { text: string; mode: MessageMode }): Promise<{ accepted: true; message_id: string; state: MessageState; position: number; note?: string }> {
+    const task = this.tasks.get(id);
+    if (!task) throw new MessageError(`No task ${id} (only the most recent tasks are kept)`);
+    if (isTerminal(task.status)) throw new MessageError(finishedHint(task));
+    if (!task.spec?.onMessage) throw new MessageError(`This ${task.kind} task does not take messages; only ask and delegate tasks do`);
+    const inbox = (task.inbox ??= []);
+    if (inbox.filter((m) => m.state === "queued").length >= MAX_QUEUED_MESSAGES) {
+      throw new MessageError(`${MAX_QUEUED_MESSAGES} messages are already waiting for this task; wait for some to be delivered`);
+    }
+    if ((task.posted ?? 0) >= MAX_LIFETIME_MESSAGES) {
+      throw new MessageError(`A task takes at most ${MAX_LIFETIME_MESSAGES} messages; start a new one with delegate and session_id`);
+    }
+    task.posted = (task.posted ?? 0) + 1;
+    const message: InboxMessage = { id: `m${task.posted}`, text: msg.text, mode: msg.mode, state: "queued", at: new Date().toISOString() };
+    inbox.push(message);
+    let decision: MessageDecision;
+    try {
+      decision = await task.spec.onMessage(message, this.inboxOf(task));
+    } catch (err) {
+      decision = { refuse: err instanceof Error ? err.message : String(err) };
+    }
+    if (decision && "refuse" in decision) {
+      // A refused message never happened: it leaves no record and does not count.
+      const i = inbox.indexOf(message);
+      if (i !== -1) inbox.splice(i, 1);
+      task.posted--;
+      if (!inbox.length) task.inbox = undefined;
+      throw new MessageError(decision.refuse);
+    }
+    this.bump(task);
+    const queued = inbox.filter((m) => m.state === "queued");
+    return {
+      accepted: true,
+      message_id: message.id,
+      state: message.state,
+      position: message.state === "queued" ? queued.indexOf(message) + 1 : 0,
+      ...(decision && "note" in decision ? { note: decision.note } : {}),
+    };
+  }
+
+  private inboxOf(task: Task): TaskInbox {
+    const list = () => (task.inbox ??= []);
+    const find = (id: string) => list().find((m) => m.id === id);
+    const set = (m: InboxMessage | undefined, state: MessageState, reason?: string) => {
+      if (!m || isFinal(m.state) || m.state === state) return;
+      m.state = state;
+      if (reason !== undefined) m.reason = reason.slice(0, 2000);
+      this.bump(task);
+    };
+    return {
+      next: () => {
+        // A message forwarded to a worker is the worker's to deliver.
+        const m = list().find((x) => x.state === "queued" && !x.remoteId);
+        if (m) set(m, "delivering");
+        return m;
+      },
+      delivered: (id) => set(find(id), "delivered"),
+      refuse: (id, reason) => set(find(id), "refused", reason),
+      refuseQueued: (reason) => {
+        if (settleMessages(task, reason)) this.bump(task);
+      },
+      prioritize: (id) => {
+        const m = find(id);
+        if (!m || m.state !== "queued") return;
+        const l = list();
+        l.splice(l.indexOf(m), 1);
+        const first = l.findIndex((x) => x.state === "queued");
+        l.splice(first === -1 ? l.length : first, 0, m);
+      },
+      update: (id, patch) => {
+        const m = find(id);
+        if (!m) return;
+        if (patch.remoteId !== undefined) m.remoteId = patch.remoteId;
+        if (patch.state) set(m, patch.state, patch.reason);
+      },
+      queued: () => list().filter((m) => m.state === "queued"),
+      all: () => [...list()],
+      setTurn: (turn) => {
+        if (task.turn === turn) return;
+        task.turn = turn;
+        this.bump(task, false);
+      },
+    };
   }
 
   /** On shutdown: every unfinished task is reported as interrupted (then flush() to save it). */
@@ -367,7 +527,7 @@ export class TaskStore {
     let run: Promise<TaskOutcome>;
     try {
       // Started synchronously, so a cancel right after create reaches a run that is already listening.
-      run = spec.run(signal, report).catch(failed);
+      run = spec.run(signal, report, this.inboxOf(task)).catch(failed);
     } catch (err) {
       run = Promise.resolve(failed(err));
     }
@@ -386,6 +546,16 @@ export class TaskStore {
 
   private finish(task: Task, status: TaskStatus, outcome: TaskOutcome): void {
     if (isTerminal(task.status)) return; // already finished, e.g. interrupted on shutdown
+    settleMessages(
+      task,
+      status === "canceled"
+        ? "the task was canceled before this message was delivered"
+        : outcome.error === INTERRUPTED_ERROR
+          ? "the switchboard restarted before this message was delivered"
+          : status === "failed"
+            ? `the task failed before this message was delivered: ${String(outcome.error ?? "failed").slice(0, 300)}`
+            : `the task finished before this message could be delivered; ${continueHint(task, outcome)}`,
+    );
     task.status = status;
     task.finishedAt = new Date().toISOString();
     task.outcome = outcome;
@@ -418,16 +588,56 @@ function capStrings(value: unknown, max: number): { value: unknown; changed: boo
   return { value: walk(value), changed };
 }
 
-/** An outcome without its answer text (top-level text and each answer's text). */
+/** An outcome without its answer text: top-level text, each answer's and each earlier turn's. */
 function stripText(outcome: Record<string, unknown>): Record<string, unknown> {
-  const { text: _t, answers, ...rest } = outcome;
-  return Array.isArray(answers)
-    ? { ...rest, answers: answers.map((a) => (a && typeof a === "object" ? (({ text: _x, ...r }) => r)(a as Record<string, unknown>) : a)) }
-    : rest;
+  const { text: _t, answers, turns, ...rest } = outcome;
+  const bare = (list: unknown[]) => list.map((a) => (a && typeof a === "object" ? (({ text: _x, ...r }) => r)(a as Record<string, unknown>) : a));
+  return {
+    ...rest,
+    ...(Array.isArray(answers) ? { answers: bare(answers) } : {}),
+    ...(Array.isArray(turns) ? { turns: bare(turns) } : {}),
+  };
+}
+
+const isFinal = (s: MessageState) => s === "delivered" || s === "refused";
+
+const messageView = ({ id, state, mode, at, reason }: InboxMessage): MessageView => ({ id, state, mode, at, ...(reason ? { reason } : {}) });
+
+/**
+ * Settles what a task's end leaves behind: waiting messages are refused, and one whose turn was
+ * running had reached the CLI, so it counts as delivered. True if anything changed.
+ */
+function settleMessages(task: Task, reason: string): boolean {
+  let changed = false;
+  for (const m of task.inbox ?? []) {
+    if (m.state === "queued") {
+      m.state = "refused";
+      m.reason = reason.slice(0, 2000);
+      changed = true;
+    } else if (m.state === "delivering") {
+      m.state = "delivered";
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function continueHint(task: Task, outcome?: TaskOutcome): string {
+  const o = (outcome ?? task.outcome ?? {}) as { provider?: unknown; sessionId?: unknown };
+  const provider = typeof o.provider === "string" ? o.provider : undefined;
+  const session = typeof o.sessionId === "string" ? o.sessionId : undefined;
+  return provider && session
+    ? `continue the conversation with delegate (or ask) using provider ${provider} and session_id ${session}`
+    : "continue with a new delegate (or ask), passing provider and session_id from the outcome when it has one";
+}
+
+function finishedHint(task: Task): string {
+  return `Task ${task.id} already finished (${task.status}); messages only reach running tasks. To follow up, ${continueHint(task)}.`;
 }
 
 function view(task: Task): TaskView {
-  const { spec: _spec, controller: _controller, progress, ...rest } = task;
+  const { spec: _spec, controller: _controller, progress, inbox, posted: _posted, ...base } = task;
+  const rest: Omit<TaskView, "progress"> = inbox?.length ? { ...base, messages: inbox.map(messageView) } : base;
   if (!progress) return { ...rest };
   const since = Date.parse(task.startedAt ?? task.createdAt);
   const end = task.finishedAt ? Date.parse(task.finishedAt) : Date.now();
