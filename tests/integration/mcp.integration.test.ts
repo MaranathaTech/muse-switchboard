@@ -401,8 +401,17 @@ describe("write mode limited to listed providers", () => {
     const { body } = await call(client, "delegate", { prompt: "edit", cwd: "proj", mode: "write" });
     expect(body.outcome).toMatchObject({ ok: true, provider: "backup" });
     expect(body.outcome.text).toContain("--write");
-    const agent = await call(client, "delegate", { prompt: "review", cwd: "proj" });
+    const agent = await call(client, "delegate", { prompt: "review", cwd: "proj", mode: "agent" });
     expect(agent.body.outcome.provider).toBe("primary");
+    await client.close();
+  });
+
+  it("delegates as write by default, and read-only when the pinned provider may not write", async () => {
+    const client = await connect();
+    const { body } = await call(client, "delegate", { prompt: "fix it", cwd: "proj" });
+    expect(body).toMatchObject({ kind: "delegate:write", outcome: { ok: true, provider: "backup" } });
+    const pinned = await call(client, "delegate", { prompt: "look", cwd: "proj", provider: "primary" });
+    expect(pinned.body).toMatchObject({ kind: "delegate:agent", outcome: { ok: true, provider: "primary" } });
     await client.close();
   });
 
@@ -462,7 +471,7 @@ describe("browser access", () => {
     expect(chrome).toMatchObject({ isError: true, body: { error: expect.stringMatching(/chrome.*not allowed|allowed: headless/i) } });
     const flag = await client.callTool({ name: "ask", arguments: { prompt: "x", model: "--auto" } });
     expect(flag.isError).toBe(true);
-    const readOnly = await call(client, "delegate", { prompt: "x", cwd: "proj", browser: "headless" });
+    const readOnly = await call(client, "delegate", { prompt: "x", cwd: "proj", mode: "agent", browser: "headless" });
     expect(readOnly).toMatchObject({ isError: true, body: { error: expect.stringMatching(/read-only/) } });
     await client.close();
   });

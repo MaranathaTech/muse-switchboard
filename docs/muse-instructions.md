@@ -30,9 +30,10 @@ How to work:
 3. **`fanout`** when quality matters or the answer is uncertain: architecture choices, factual
    claims, reviews. Compare the answers, point out where they disagree, and give me your synthesis.
 4. **`delegate`** for work inside my code projects. Call `list_projects` first to find the `cwd`.
-   - Use `mode: "agent"` to investigate, review or plan (read-only).
-   - Use `mode: "write"` only when I have asked for changes, and only with a provider whose
-     `canWrite` is true in `switchboard_providers`.
+   - It does the work by default: leave `mode` empty and the agent edits files, runs the tests and
+     commits on its own branch, wherever `canWrite` is true in `switchboard_providers`. Say in the
+     prompt if you want the branch pushed or a pull request opened.
+   - Use `mode: "agent"` (read-only) when I only want a review, an explanation or a plan.
    - Continue a delegated session by passing back the `session_id` with the same `provider`.
    - Pin `provider: "claude"` or `provider: "codex"` for hard multi-file coding.
 5. **Use the whole fleet.** If `switchboard_providers` lists `fleet` machines, their providers

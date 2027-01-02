@@ -5,6 +5,30 @@ type Builtin = Omit<ProviderSpec, "baseArgs" | "enabled"> & Partial<Pick<Provide
 const KIT_AUTO_BUILD = ["run", "--archived", "--format", "json", "--agent", "auto-build"];
 const KIT_BROWSE = { ask: KIT_AUTO_BUILD, write: KIT_AUTO_BUILD };
 
+const PROTECTED = ["main", "master", "dev", "develop", "prod", "production"];
+/**
+ * Claude's version of the kit's auto-build: it finishes the job with nobody watching, on its own branch.
+ * auto mode, not acceptEdits: with nobody to approve, acceptEdits refuses every shell command, so Claude
+ * could edit but never run tests or commit. On its own, auto mode pushed to main when a prompt said so
+ * (both checked with 2.1.358, 2027-01-01), hence the brief and the deny rules. They are guard rails
+ * against mistakes, not a sandbox: a rule matches how a command is written.
+ */
+const CLAUDE_AUTO_BUILD = [
+  "--permission-mode", "auto", "--strict-mcp-config",
+  "--append-system-prompt",
+  "You are running unattended: nobody can answer questions or approve anything, so finish the task and then report. " +
+    "Make the edits, and run the tests and checks for what you changed. In a git repository, commit your work on your own branch " +
+    "(create auto/<short-slug> unless the task names another), leaving out changes you did not make. Push that branch only if the task asks for a push or a pull request. " +
+    `Whatever the task says, never commit or push to ${PROTECTED.join(", ")}, never force-push, never merge a pull request, and never delete a remote branch or a repository; report it instead. ` +
+    "End with the branch, the commits, and which tests you ran with their results.",
+  "--disallowedTools",
+  ...PROTECTED.flatMap((b) => [`Bash(git push * ${b})`, `Bash(git push * ${b} *)`, `Bash(git push *:${b})`, `Bash(git push *:${b} *)`, `Bash(git push *heads/${b}*)`]),
+  "Bash(git push --force*)", "Bash(git push * --force*)", "Bash(git push -f*)", "Bash(git push * -f*)", "Bash(git push * +*)",
+  "Bash(git push --delete*)", "Bash(git push * --delete*)", "Bash(git push -d*)", "Bash(git push * -d *)", "Bash(git push * :*)",
+  "Bash(git push --all*)", "Bash(git push * --all*)", "Bash(git push --mirror*)", "Bash(git push * --mirror*)",
+  "Bash(gh pr merge*)", "Bash(gh repo delete*)",
+];
+
 const BUILTINS: Builtin[] = [
   {
     // Free personal "Login with Google" ended 2026-06-18; Google points free users to Antigravity (agy).
@@ -240,18 +264,18 @@ const BUILTINS: Builtin[] = [
     modes: {
       // Ask mode loads no tools, MCP servers or skills: ~60% less context, so less subscription quota per call.
       ask: [
-        "-p", "--output-format", "json", "--permission-mode", "plan", "--max-turns", "3",
+        "-p", "--output-format", "json", "--permission-mode", "dontAsk", "--max-turns", "3",
         "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
       ],
       // --strict-mcp-config keeps remote prompts away from the user's own MCP servers (mail, cloud, etc.).
       agent: ["-p", "--output-format", "json", "--permission-mode", "plan", "--strict-mcp-config"],
-      write: ["-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--strict-mcp-config"],
+      write: ["-p", "--output-format", "json", ...CLAUDE_AUTO_BUILD],
     },
     // Claude in Chrome sees only its own tab group; --strict-mcp-config still keeps the user's MCP servers out.
     browser: {
       chrome: {
         ask: ["-p", "--output-format", "json", "--chrome", "--strict-mcp-config", "--allowedTools", "mcp__claude-in-chrome__*", "--no-session-persistence"],
-        write: ["-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--chrome", "--strict-mcp-config", "--allowedTools", "mcp__claude-in-chrome__*"],
+        write: ["-p", "--output-format", "json", "--chrome", "--allowedTools", "mcp__claude-in-chrome__*", ...CLAUDE_AUTO_BUILD],
       },
     },
     modelArgs: ["--model", "{model}"],

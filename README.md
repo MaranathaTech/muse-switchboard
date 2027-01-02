@@ -59,7 +59,10 @@ Provider plans change often. This list was checked on 2026-12-31. `switchboard_p
 - **Lean calls.** Claude Code runs `ask` without tools, MCP servers or skills. That uses about 60%
   less of your subscription quota per question.
 - **Isolation.** Prompts from Muse never reach your own MCP servers (mail, GitHub, cloud consoles):
-  - Claude Code runs with `--strict-mcp-config`.
+  - Claude Code runs with `--strict-mcp-config`. In write mode it works unattended (`auto` permission
+    mode): it edits, runs tests and commits on its own branch, and pushes only when asked. It is told
+    never to push to a protected branch, force-push or merge, and the usual forms of those commands are
+    blocked.
   - opencode runs as a private server with an empty config.
   - The exception is mtcode, which keeps your kit's MCP servers so its agents can read mail and
     GitHub. It runs in the kit's headless mode (`MTCODE_HEADLESS=1`): anything that would ask you
@@ -142,7 +145,7 @@ Those break most providers' terms and get accounts banned.
 | `switchboard_providers` | Current routing strategy; installed CLIs, fit scores, models, usage windows, cooldowns, and which can take work now |
 | `set_routing` | Change the default strategy (`best_fit` or `free_first`) and per-task provider priorities; persisted |
 | `ask` | One self-contained question, auto-routed with failover (no file access) |
-| `delegate` | Run a coding agent in a project directory. `mode: "agent"` reads only; `"write"` may edit, with providers allowed to write. Returns a `session_id` to continue later with the same provider |
+| `delegate` | Run a coding agent in a project directory. By default it works in `write` mode where writes are allowed: it edits, runs tests and may commit. `mode: "agent"` reads only. Returns a `session_id` to continue later with the same provider |
 | `fanout` | Same question to 2–8 different providers in parallel; every answer comes back |
 | `get_task` / `cancel_task` / `list_tasks` | Work runs in the background; calls wait up to 50 s, then return a `task_id`. Tasks show live `progress` (the model being tried, failovers, fanout providers done and pending) |
 | `send_message` | A follow-up to a queued or running `ask` or `delegate` task, run as the next turn of the same session on the same provider (claude, opencode, mtcode, openrouter; claude's `ask` mode keeps no session). `next` (default) waits for the current turn; `interrupt` stops it first, discarding its unfinished work. Forwarded to the worker for fleet tasks. Message states and the turn number show in `get_task` and `task_updates`; earlier turns are in `outcome.turns` |
@@ -477,6 +480,8 @@ What it cannot promise, because the agents are the vendors' own CLIs running as 
   including `~/.config/muse-switchboard/env` and `fleet.json`. The redaction above keeps the
   tokens out of answers, but keep `ALLOWED_ROOTS` narrower than your home folder.
 - **Only Claude's ask mode has no tools.** The others run in their most restricted mode.
+- **Claude's push limits are guard rails, not a sandbox.** They match how a command is written, so a
+  script could get around them. Protect `main` on GitHub where a push deploys.
 - **Some write modes skip the CLI's own approvals** (Antigravity's and Grok's), and the mtcode kit
   runs its headless `auto-build` agent. Only allow writes for providers you trust with your files.
 
