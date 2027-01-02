@@ -8,7 +8,8 @@
 #   unless --tailnet is given)
 #   scripts/setup.sh --no-ai-tools | --skip-tools=ID[,ID] | --no-mtcode | --no-deps
 #                                    opt out of installing AI tools, some of them, the mtcode kit, or dependencies
-#   scripts/setup.sh --worker        a spare machine for a fleet hub: same install, hub instructions at the end
+#   scripts/setup.sh --worker        a spare machine for your hub: same install, then it joins the hub by itself
+#   scripts/setup.sh --hub=NAME      the same, naming the hub (its Tailscale machine name)
 #
 # Safe to re-run: every step checks what is already done.
 set -euo pipefail
@@ -20,6 +21,7 @@ cd "$APP_DIR"
 
 YES=0
 WORKER=0
+HUB=""
 PUBLISH=""
 ROOTS=""
 WRITE=""
@@ -33,6 +35,7 @@ for arg in "$@"; do
   case "$arg" in
     --yes | -y) YES=1 ;;
     --worker) WORKER=1 ;;
+    --hub=*) WORKER=1; HUB="${arg#--hub=}" ;;
     --funnel) PUBLISH=funnel ;;
     --tailnet) PUBLISH=tailnet ;;
     --no-publish) PUBLISH=none ;;
@@ -45,7 +48,7 @@ for arg in "$@"; do
     --skip-tools=*) SKIP_TOOLS="${arg#--skip-tools=}" ;;
     --no-mtcode) NO_MTCODE=1 ;;
     --no-deps) NO_DEPS=1 ;;
-    -h | --help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "Unknown option: $arg (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -228,6 +231,19 @@ if [[ -f "$ENV_FILE" ]]; then
   set_env_value SWITCHBOARD_BROWSER "$BROWSER"
   set_env_value SWITCHBOARD_AUTO_UPDATE "$AUTO_UPDATE"
 fi
+if [[ $WORKER == 1 ]]; then
+  # The hub is chosen once and kept: this machine's token is only ever sent there.
+  if [[ -z "$HUB" ]]; then HUB="$(env_value SWITCHBOARD_HUB)"; fi
+  if [[ -z "$HUB" ]]; then
+    FOUND="$(node dist/cli.js fleet find-hub 2>/dev/null || true)"
+    if [[ -n "$FOUND" && "$(printf '%s\n' "$FOUND" | wc -l | tr -d ' ')" == 1 ]]; then
+      if ask "Work for the hub on $FOUND? It may then run tasks on this machine." y; then HUB="$FOUND"; fi
+    elif [[ -n "$FOUND" ]]; then
+      echo "Several of your machines run a switchboard: $(printf '%s' "$FOUND" | tr '\n' ' '). Choose the hub with --hub=<name>."
+    fi
+  fi
+  if [[ -n "$HUB" ]]; then set_env_value SWITCHBOARD_HUB "$HUB"; fi
+fi
 SKIP_BUILD=1 scripts/install-service.sh
 
 if [[ "$OS" == linux && "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != yes ]]; then
@@ -273,11 +289,17 @@ node dist/cli.js probe || true
 
 echo
 echo "Setup complete."
+if [[ $WORKER == 1 && -n "$HUB" ]]; then
+  echo "This machine is a worker for $HUB."
+  node --env-file="$ENV_FILE" dist/cli.js fleet join || true
+  exit 0
+fi
 if [[ $WORKER == 1 ]]; then
   # Same rule as the service's default SWITCHBOARD_MACHINE_NAME: short hostname, lowercase, no ".local".
   NAME="$(hostname 2>/dev/null | sed 's/\.local$//; s/\..*//')"
   NAME="$(printf '%s' "$NAME" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C tr -c 'a-z0-9-' '-' | tr -s '-' | sed 's/^-//; s/-$//')"
-  echo "This machine is ready to be a worker. On your hub, run:"
+  echo "No hub was chosen. Once it is running, re-run: scripts/setup.sh --hub=<its Tailscale machine name>"
+  echo "Or add this machine by hand. On your hub, run:"
   echo "  node dist/cli.js fleet add $NAME ${URL:-https://<this machine>.<tailnet>.ts.net/mcp}"
   echo "and paste this machine's token when it asks (SWITCHBOARD_TOKEN in $ENV_FILE)."
   echo "Move it between machines privately (a password manager or your own clipboard), never through a chat."

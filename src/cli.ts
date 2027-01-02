@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import os from "node:os";
 import { createInterface } from "node:readline/promises";
 import { Fleet } from "./fleet/fleet.js";
+import { announce, findHubs, JoinHub, keepJoined, setRemoved } from "./fleet/join.js";
 import { checkPeerAddress, fleetFile, readFleet, writeFleet } from "./fleet/store.js";
 import { buildApp, createCliInvoker } from "./app.js";
 import { defaultStateDir, loadConfig, loadProviderConfig } from "./config.js";
@@ -19,6 +20,7 @@ const FLEET_REFRESH_MS = 60_000;
 const AUTO_UPDATE_FIRST_MS = 10 * 60_000;
 const AUTO_UPDATE_EVERY_MS = 6 * 60 * 60_000;
 const PROBE_TIMEOUT_MS = 120_000;
+const tailscaleStatus = () => tailscaleCli(["status", "--json"]);
 const out = (line = ""): void => void process.stdout.write(line + "\n");
 
 async function serve(): Promise<void> {
@@ -29,6 +31,14 @@ async function serve(): Promise<void> {
     token: config.token,
     maxPromptChars: config.maxPromptChars,
     allowedOrigins: config.allowedOrigins ?? defaultOrigins(await tailnetSuffix()),
+    worker: !!config.hub,
+    join: config.fleetJoin
+      ? new JoinHub({
+          fleetFile: config.fleetFile,
+          status: tailscaleStatus,
+          onJoined: () => void app.fleet.refresh().then(() => app.tasks.kick()).catch((err) => log.error("fleet refresh failed", { error: String(err) })),
+        })
+      : undefined,
   });
   const refresh = setInterval(() => {
     app.catalog.refresh().catch((err) => log.error("catalog refresh failed", { error: String(err) }));
@@ -73,11 +83,15 @@ async function serve(): Promise<void> {
     writeProviders: config.writeProviders,
   });
 
+  // After listening: the hub calls back to test the token before it adds this machine.
+  const leave = config.hub ? keepJoined({ hub: config.hub, name: config.machineName, token: config.token, status: tailscaleStatus }) : undefined;
+
   let stopping = false;
   const stop = async (signal: string) => {
     if (stopping) return;
     stopping = true;
     log.info("shutting down", { signal });
+    leave?.();
     server.close();
     // Stop work on fleet workers first, so a rerun after the restart never runs beside the old task.
     await app.fleet.cancelAll().catch((err) => log.error("canceling fleet tasks failed", { error: String(err) }));
@@ -251,6 +265,18 @@ async function readSecret(prompt: string): Promise<string> {
 }
 
 async function fleetCommand([sub, name, url]: string[]): Promise<void> {
+  if (sub === "find-hub") {
+    for (const h of await findHubs(tailscaleStatus)) out(h);
+    return;
+  }
+  if (sub === "join") {
+    const config = await loadConfig();
+    if (!config.hub) throw new Error("Set SWITCHBOARD_HUB to your hub's Tailscale machine name first (setup.sh --worker does this)");
+    const r = await announce({ hub: config.hub, name: config.machineName, token: config.token, status: tailscaleStatus });
+    out(r.joined ? `Joined ${r.hub} as ${r.name}.` : `Not joined yet: ${r.reason}. The service keeps trying every minute.`);
+    if (!r.joined) process.exitCode = 1;
+    return;
+  }
   const file = fleetFile();
   const peers = await readFleet(file);
   const show = async (list: typeof peers) => {
@@ -269,7 +295,10 @@ async function fleetCommand([sub, name, url]: string[]): Promise<void> {
     return;
   }
   if (sub === "remove" && name) {
-    if (!peers.some((p) => p.name === name)) throw new Error(`No worker named ${name}`);
+    const gone = peers.find((p) => p.name === name);
+    if (!gone) throw new Error(`No worker named ${name}`);
+    // First, so the worker cannot rejoin between the two writes.
+    await setRemoved(file, gone.url, true);
     await writeFleet(file, peers.filter((p) => p.name !== name));
     out(`Removed ${name}. The hub stops using it within a minute.`);
     return;
@@ -285,10 +314,11 @@ async function fleetCommand([sub, name, url]: string[]): Promise<void> {
       return;
     }
     await writeFleet(file, [...peers.filter((p) => p.name !== name), peer]);
+    await setRemoved(file, url, false);
     out(`Saved ${name} (version ${status.version}) in ${file}. The hub starts using it within a minute.`);
     return;
   }
-  throw new Error("Usage: muse-switchboard fleet list | fleet add <name> <url> | fleet remove <name>");
+  throw new Error("Usage: muse-switchboard fleet list | fleet add <name> <url> | fleet remove <name> | fleet find-hub | fleet join");
 }
 
 async function main(): Promise<void> {
@@ -323,7 +353,9 @@ Usage:
   muse-switchboard login [ids...]   sign in to every provider that reports it is signed out
   muse-switchboard fleet list       show the worker machines this hub can use
   muse-switchboard fleet add <name> <url>   add a worker (asks for its token, tests it first)
-  muse-switchboard fleet remove <name>      stop using a worker
+  muse-switchboard fleet remove <name>      stop using a worker (it cannot rejoin by itself)
+  muse-switchboard fleet find-hub   list your own Tailscale machines that run a hub
+  muse-switchboard fleet join       on a worker: join SWITCHBOARD_HUB now
   muse-switchboard token            print a new random SWITCHBOARD_TOKEN`);
       if (cmd && cmd !== "help" && cmd !== "--help") process.exitCode = 2;
   }

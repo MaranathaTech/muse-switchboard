@@ -68,8 +68,12 @@ export async function readFleet(file: string): Promise<PeerConfig[]> {
 export async function writeFleet(file: string, peers: PeerConfig[]): Promise<void> {
   const parsed = fleetSchema.safeParse(peers);
   if (!parsed.success) throw new Error(z.prettifyError(parsed.error));
+  await writePrivateJson(file, parsed.data);
+}
+
+export async function writePrivateJson(file: string, value: unknown): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.tmp`;
-  await writeFile(tmp, JSON.stringify(parsed.data, null, 2) + "\n", { mode: 0o600 });
+  await writeFile(tmp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
   await rename(tmp, file);
 }

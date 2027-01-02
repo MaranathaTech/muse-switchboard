@@ -6,6 +6,7 @@ import { HttpError, readJsonBody, sendJson } from "../shared/http.js";
 import { log } from "../shared/logger.js";
 import { VERSION } from "../shared/version.js";
 import { HOP_HEADER } from "../fleet/fleet.js";
+import { JOIN_PATH, type JoinHub } from "../fleet/join.js";
 import { buildMcpServer } from "./tools.js";
 
 export interface HttpOptions {
@@ -16,6 +17,10 @@ export interface HttpOptions {
   rejectLogLines?: number;
   /** Origin hosts browsers may call from ("*.x" matches subdomains); defaultOrigins() when unset. */
   allowedOrigins?: string[];
+  /** Lets the user's own machines join as workers; unset on a worker or with SWITCHBOARD_FLEET_JOIN=0. */
+  join?: JoinHub;
+  /** This switchboard works for a hub, so setup on another machine never picks it as one. */
+  worker?: boolean;
 }
 
 /** Loopback plus this machine's tailnet, or any tailnet when its MagicDNS suffix is not known. */
@@ -122,10 +127,14 @@ export function createHttpServer(sb: Switchboard, opts: HttpOptions): Server {
     const url = new URL(req.url ?? "/", "http://switchboard");
     if (url.pathname === "/health" && req.method === "GET") {
       // The version stays public: released updaters read it without a token to confirm an upgrade.
-      const body = authorized(req) ? { ok: true, version: VERSION, tasks: sb.tasks.stats() } : { ok: true, version: VERSION };
-      return sendJson(res, 200, body);
+      const body = { ok: true, version: VERSION, ...(opts.worker ? { worker: true } : {}) };
+      return sendJson(res, 200, authorized(req) ? { ...body, tasks: sb.tasks.stats() } : body);
     }
     if (url.pathname === "/mcp") return handleMcp(req, res);
+    if (url.pathname === JOIN_PATH && opts.join) {
+      if (req.method !== "POST") throw new HttpError(405, "Use POST");
+      return sendJson(res, 200, await opts.join.handle(await readJsonBody(req)));
+    }
     throw new HttpError(404, "Not found");
   }
 

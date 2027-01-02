@@ -122,6 +122,10 @@ export interface AppConfig {
   fleetUpdate?: boolean;
   /** Workers this hub may send work to (fleet.json, 0600). */
   fleetFile: string;
+  /** SWITCHBOARD_HUB: the Tailscale machine name of the hub this worker joins by itself. */
+  hub?: string;
+  /** SWITCHBOARD_FLEET_JOIN: the user's own machines may join this hub by themselves; on unless "0". Never on a worker. */
+  fleetJoin?: boolean;
   /** This machine's name in a fleet (SWITCHBOARD_MACHINE_NAME, default the hostname). */
   machineName: string;
   /** Browsers Muse may ask providers to drive (SWITCHBOARD_BROWSER); none by default. */
@@ -253,6 +257,8 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
     fleetUpdate: env.SWITCHBOARD_FLEET_UPDATE === undefined ? env.SWITCHBOARD_AUTO_UPDATE !== "0" : env.SWITCHBOARD_FLEET_UPDATE !== "0",
     browsers: parseBrowsers(env.SWITCHBOARD_BROWSER),
     fleetFile: fleetFile(env),
+    ...(env.SWITCHBOARD_HUB?.trim() ? { hub: env.SWITCHBOARD_HUB.trim() } : {}),
+    fleetJoin: !env.SWITCHBOARD_HUB?.trim() && env.SWITCHBOARD_FLEET_JOIN !== "0",
     machineName: env.SWITCHBOARD_MACHINE_NAME ? sanitizeName(env.SWITCHBOARD_MACHINE_NAME) : defaultMachineName(os.hostname()),
     maxConcurrent: intEnv(env, "MAX_CONCURRENT_TASKS", 4, 1),
     askTimeoutMs: intEnv(env, "ASK_TIMEOUT_SECONDS", 300, 1) * 1000,
