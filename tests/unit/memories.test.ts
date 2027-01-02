@@ -145,21 +145,38 @@ describe("pinned reads (round 17)", () => {
     const file = path.join(dir, "CLAUDE.md");
     await put(file, "# listed\n");
     await put(path.join(dir, "outside.txt"), "outside secret\n");
-    const st = await lstat(file);
-    expect(await readPinned(file, st.dev, st.ino)).toBe("# listed\n");
+    const st = await lstat(file, { bigint: true });
+    expect(await readPinned(file, st)).toBe("# listed\n");
 
     await rm(file);
     await symlink(path.join(dir, "outside.txt"), file);
-    await expect(readPinned(file, st.dev, st.ino)).rejects.toThrow();
+    await expect(readPinned(file, st)).rejects.toThrow();
 
     await rm(file);
     await put(path.join(dir, "other.md"), "# other\n");
     await rename(path.join(dir, "other.md"), file);
-    await expect(readPinned(file, st.dev, st.ino)).rejects.toThrow(/changed/);
+    await expect(readPinned(file, st)).rejects.toThrow(/changed/);
 
     await rm(file);
     execFileSync("mkfifo", [file]);
-    await expect(readPinned(file, st.dev, st.ino)).rejects.toThrow();
+    await expect(readPinned(file, st)).rejects.toThrow();
+  });
+
+  it("refuses other content behind the same inode, even with the size and mtime kept", async () => {
+    // Linux hands a deleted file's inode to the next new file; rewriting in place gives that on every OS.
+    const { readPinned } = await import("../../src/memories/memories.js");
+    const { lstat, utimes } = await import("node:fs/promises");
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), "sb-pin-")));
+    const file = path.join(dir, "CLAUDE.md");
+    await put(file, "# listed\n");
+    const when = new Date("2026-01-01T00:00:00Z");
+    await utimes(file, when, when);
+    const st = await lstat(file, { bigint: true });
+    await new Promise((r) => setTimeout(r, 50)); // past the filesystem's timestamp tick
+    await put(file, "# secret\n");
+    await utimes(file, when, when);
+    expect((await lstat(file, { bigint: true })).ino).toBe(st.ino);
+    await expect(readPinned(file, st)).rejects.toThrow(/changed/);
   });
 });
 

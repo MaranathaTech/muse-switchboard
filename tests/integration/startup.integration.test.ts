@@ -93,6 +93,15 @@ describe("startup survives bad state files", () => {
     expect(await toolsList(s.url)).toBe(200);
   }, 30_000);
 
+  it("a Tailscale CLI that exits 0 without printing JSON: starts", async () => {
+    const s = await serve(async ({ config }) => {
+      const fake = path.join(path.dirname(config), "bin/tailscale");
+      await writeFile(fake, "#!/bin/sh\necho 'The Tailscale CLI failed to start'\n", { mode: 0o755 });
+    });
+    expect(s.alive, s.output()).toBe(true);
+    expect(await toolsList(s.url)).toBe(200);
+  }, 30_000);
+
   it("creates the state dir and the isolated config dir private (0700)", async () => {
     const s = await serve(async () => undefined);
     expect(s.alive, s.output()).toBe(true);

@@ -334,14 +334,14 @@ main().catch((err) => {
   process.exit(1);
 });
 
-/** This machine's MagicDNS suffix (tailxxxx.ts.net), or undefined when Tailscale is missing or slow. */
+/** This machine's MagicDNS suffix (tailxxxx.ts.net), or undefined when Tailscale is missing, slow or prints something else. */
 async function tailnetSuffix(): Promise<string | undefined> {
-  const status = tailscaleCli(["status", "--json"]).then(
-    (out) => {
+  const status = tailscaleCli(["status", "--json"])
+    .then((out) => {
       const s = (JSON.parse(out) as { MagicDNSSuffix?: unknown }).MagicDNSSuffix;
       return typeof s === "string" && s ? s : undefined;
-    },
-    () => undefined,
-  );
+    })
+    // After the parse, so it also covers the macOS app's CLI exiting 0 with an error in plain text.
+    .catch(() => undefined);
   return Promise.race([status, new Promise<undefined>((r) => setTimeout(() => r(undefined), 3000).unref())]);
 }

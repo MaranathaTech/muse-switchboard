@@ -32,6 +32,10 @@ All notable changes to this project are documented here. The format follows
   hub and worker). It costs real requests.
 
 ### Fixed
+- The service no longer exits at startup when `tailscale status --json` prints something that is not
+  JSON, as the macOS app's CLI can. The Origin allow-list then keeps its `*.ts.net` default.
+- The test suite passes on Macs with the Tailscale app, where it made every self-update roll back.
+  A race in the updater's crash-recovery test is gone too.
 - `provider: "claude"` with `machine` now picks that machine's claude lane; before, it matched
   nothing, because remote lanes are named `claude@<machine>`.
 - Regressions from the hardening rounds (round 21):
@@ -48,6 +52,9 @@ All notable changes to this project are documented here. The format follows
   - Symlinked memory files and project folders in the home sources (dotfile managers) are listed.
 
 ### Security
+- A memory file swapped between list and read is refused on Linux too. Linux can give the new file the
+  old one's inode, so reads now also compare size, mtime and ctime. This failed the suite there, which
+  rolled back self-updates.
 - Redaction could take minutes on crafted text ("pass_" repeated: cubic; URL and key rules:
   quadratic), blocking the whole service; a hostile prompt, worker answer or memory file could hang
   it. Every key and scheme quantifier is now bounded; 100 KB of hostile input takes about 20 ms at

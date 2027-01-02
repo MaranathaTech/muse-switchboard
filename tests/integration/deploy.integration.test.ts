@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { chmod, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { access, chmod, constants, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import { MAC_APP_CLI } from "../../src/shared/tailscale.js";
 
 const run = promisify(execFile);
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -97,9 +98,12 @@ describe("scripts/lib.sh", () => {
     expect(await sh("tailscale_bin", { PATH: `${dir}:/usr/bin:/bin`, HOME: dir })).toBe(fake);
   });
 
-  it("fails clearly when Tailscale is missing", async () => {
+  it("falls back to the macOS app's CLI, and fails clearly when Tailscale is missing", async () => {
     const empty = await tmp();
-    await expect(sh("tailscale_bin", { PATH: empty, HOME: empty })).rejects.toThrow(/Tailscale CLI not found/);
+    // The app's path is fixed, so what "not on PATH" means depends on whether this machine has the app.
+    const hasApp = await access(MAC_APP_CLI, constants.X_OK).then(() => true, () => false);
+    if (hasApp) expect(await sh("tailscale_bin", { PATH: empty, HOME: empty })).toBe(MAC_APP_CLI);
+    else await expect(sh("tailscale_bin", { PATH: empty, HOME: empty })).rejects.toThrow(/Tailscale CLI not found/);
   });
 
   it("updates or appends env values without touching other lines", async () => {

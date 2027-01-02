@@ -1,4 +1,4 @@
-import { constants } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { listProjects } from "../shared/paths.js";
@@ -19,12 +19,17 @@ export interface Memory {
   snippet?: string;
 }
 
+/**
+ * What identifies a listed file. dev and ino alone are not enough: Linux gives a deleted file's inode to
+ * the next new file. ctime is set by the kernel and cannot be put back the way mtime can.
+ */
+export type Pin = Pick<BigIntStats, "dev" | "ino" | "size" | "mtimeNs" | "ctimeNs">;
+
 interface Found {
   memory: Memory;
-  /** The resolved path to open, and the inode the scan saw there: a read never lands anywhere else. */
+  /** The resolved path to open, and the file the scan saw there: a read never lands anywhere else. */
   file: string;
-  dev: number;
-  ino: number;
+  pin: Pin;
 }
 
 const MAX_FILE_BYTES = 1_000_000;
@@ -33,12 +38,13 @@ const PROJECT_FILES = ["CLAUDE.md", "AGENTS.md", "GEMINI.md", "QWEN.md", ".githu
 /** Home dirs a dotfile symlink may never lead into: keys and credentials. */
 const NEVER_FOLLOW_INTO = [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".netrc", ".git-credentials", ".config/gh", ".config/gcloud", ".config/muse-switchboard", ".local/share/mtcode/keys"];
 
-/** Read a listed file only if it is still the same regular file (dev and inode), never through a symlink, FIFO or device. */
-export async function readPinned(file: string, dev: number, ino: number): Promise<string> {
+/** Read a listed file only if it is still the same, unchanged regular file, never through a symlink, FIFO or device. */
+export async function readPinned(file: string, pin: Pin): Promise<string> {
   const fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const st = await fh.stat();
-    if (!st.isFile() || st.dev !== dev || st.ino !== ino) throw new Error(`memory file ${file} changed since it was listed`);
+    const st = await fh.stat({ bigint: true });
+    const same = st.dev === pin.dev && st.ino === pin.ino && st.size === pin.size && st.mtimeNs === pin.mtimeNs && st.ctimeNs === pin.ctimeNs;
+    if (!st.isFile() || !same) throw new Error(`memory file ${file} changed since it was listed`);
     if (st.size > MAX_FILE_BYTES) throw new Error(`memory file ${file} grew past ${MAX_FILE_BYTES} bytes`);
     return await fh.readFile("utf8");
   } finally {
@@ -70,7 +76,7 @@ export class MemoryIndex {
       const hits: Found[] = [];
       for (const f of found) {
         // Match against the redacted text only: matching raw text would let a query guess a secret.
-        const text = scrub(await readPinned(f.file, f.dev, f.ino).catch(() => ""), known);
+        const text = scrub(await readPinned(f.file, f.pin).catch(() => ""), known);
         const hay = `${f.memory.title}\n${f.memory.description ?? ""}\n${text}`.toLowerCase();
         if (terms.every((t) => hay.includes(t))) hits.push({ ...f, memory: { ...f.memory, snippet: snippet(text, terms[0], known) } });
       }
@@ -86,7 +92,7 @@ export class MemoryIndex {
     const known = await this.known();
     const hit = MEMORY_SOURCES.includes(source) ? (await this.scan(source, known)).find((f) => f.memory.id === id) : undefined;
     if (!hit) throw new Error(`Memory ${id} not found (see list_memories)`);
-    const text = scrub(await readPinned(hit.file, hit.dev, hit.ino), known);
+    const text = scrub(await readPinned(hit.file, hit.pin), known);
     return { ...hit.memory, content: text.slice(0, MAX_READ_CHARS), truncated: text.length > MAX_READ_CHARS };
   }
 
@@ -152,17 +158,16 @@ async function memoryFile(source: MemorySource, base: string, rel: string, home:
   } else if (!followable(realFile, realHome, home)) {
     return null;
   }
-  const st = await stat(realFile).catch(() => null);
+  const st = await stat(realFile, { bigint: true }).catch(() => null);
   if (!st?.isFile() || st.size > MAX_FILE_BYTES) return null;
-  if (source !== "projects" && (link.isSymbolicLink() || !inside) && typeof process.getuid === "function" && st.uid !== process.getuid()) return null;
-  const head = (await readPinned(realFile, st.dev, st.ino).catch(() => null))?.slice(0, 4000);
+  if (source !== "projects" && (link.isSymbolicLink() || !inside) && typeof process.getuid === "function" && Number(st.uid) !== process.getuid()) return null;
+  const head = (await readPinned(realFile, st).catch(() => null))?.slice(0, 4000);
   if (head === undefined) return null;
   const front = frontmatter(head);
   const heading = /^#{1,3}\s+(.+)$/m.exec(head)?.[1]?.trim();
   return {
     file: realFile,
-    dev: st.dev,
-    ino: st.ino,
+    pin: st,
     memory: {
       id: `${source}:${rel}`,
       source,
@@ -170,7 +175,7 @@ async function memoryFile(source: MemorySource, base: string, rel: string, home:
       description: front.description === undefined ? undefined : scrub(front.description, known),
       project,
       path: file.startsWith(home + path.sep) ? `~${file.slice(home.length)}` : file,
-      bytes: st.size,
+      bytes: Number(st.size),
       modifiedAt: st.mtime.toISOString(),
     },
   };
