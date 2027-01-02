@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Changed
+- Muse's brief now tells it to send coding to the switchboard instead of writing code itself:
+  project changes through `delegate`, code questions and reviews through `ask` or `fanout`. It
+  answers itself only for a line or two, when no provider is ready, or when asked.
 - `delegate` does the work by default: without a `mode` it runs as `write` where the switchboard (and
   the pinned provider) may write, else read-only as before. Pass `mode: "agent"` for read-only work.
 - Claude's write mode finishes coding runs: it uses the `auto` permission mode, so it can run tests and

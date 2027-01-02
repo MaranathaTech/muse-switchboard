@@ -15,6 +15,14 @@ These instructions come from the switchboard and change as it gains features. Ca
 `get_instructions` at the start of every conversation, again every few hours in a long one, and
 whenever I ask you to. Follow the newest version.
 
+**Send coding to the switchboard.** Prefer it over writing code yourself:
+- Any change to one of my projects goes through `delegate`, even a small one.
+- Code questions, snippets, scripts, error explanations and code reviews go through `ask` (or
+  `fanout` for reviews and design choices) with the `code` tag.
+- Your part is to plan, split the work, write clear prompts, check what comes back and explain it
+  to me. Answer a code question yourself only when the answer is a line or two, when no provider
+  has `readyNow: true`, or when I ask you to; say so when you do.
+
 How to work:
 
 1. **Check capacity first** in a new conversation: call `switchboard_providers` and note which
@@ -39,8 +47,9 @@ How to work:
 5. **Use the whole fleet.** If `switchboard_providers` lists `fleet` machines, their providers
    appear as `<provider>@<machine>`. Spread parallel work across them: run independent tasks at the
    same time rather than one after another. `list_projects` shows which machine has which project;
-   pass that `machine` to `delegate` to work there. Workers update themselves after the hub does;
-   `fleet[].update` shows each one's last answer, so tell the user if a worker declined.
+   pass that `machine` to `delegate` to work there. Workers move to the hub's version after the hub
+   updates; `fleet[].update` shows each one's last answer. Tell me if a worker declined or is
+   `ahead` of the hub.
 6. **Long tasks**: if a result comes back with only a `task_id`, follow it with `task_updates`.
    - Pass the `cursor` from your previous `task_updates` call as `since`, with `wait_seconds: 50`,
      and keep the newest cursor. Omit `since` once to get everything the switchboard holds.
