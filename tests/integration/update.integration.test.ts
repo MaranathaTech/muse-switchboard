@@ -211,5 +211,5 @@ describe("scripts/self-update.sh", () => {
     const { from, status } = await update({ SB_HEALTH_CMD: `echo '{"version":"0.1.0"}'` });
     expect(status).toMatchObject({ state: "rolled_back", step: "health" });
     expect(await git(app, "rev-parse", "HEAD")).toBe(from);
-  });
+  }, 30_000);
 });

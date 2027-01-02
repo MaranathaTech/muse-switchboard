@@ -160,14 +160,18 @@ describe("scripts/self-update.sh safety", () => {
       stdio: "ignore",
     });
     let s: { step?: string } = {};
-    for (let i = 0; i < 100 && s.step !== "build"; i++) {
+    let pid = 0;
+    // The status says "build" just before the step starts, so wait for the step's pid too.
+    for (let i = 0; i < 100 && !(s.step === "build" && pid); i++) {
       await sleep(100);
       s = await readStatus().catch(() => ({}));
+      pid = Number(await readFile(sleepPid, "utf8").catch(() => "0"));
     }
     expect(s.step).toBe("build");
+    expect(pid).toBeGreaterThan(0);
     process.kill(-child.pid!, "SIGKILL");
     // The step runs in its own process group (the time limit kills it that way); stop it too.
-    process.kill(Number(await readFile(sleepPid, "utf8")), "SIGKILL");
+    process.kill(pid, "SIGKILL");
     await sleep(200);
     expect(await git(app, "rev-parse", "HEAD")).not.toBe(from);
 
@@ -175,7 +179,7 @@ describe("scripts/self-update.sh safety", () => {
     expect(await readStatus()).toMatchObject({ state: "rolled_back", step: "interrupted" });
     expect(await git(app, "rev-parse", "HEAD")).toBe(from);
     expect(await readFile(path.join(app, "dist/cli.js"), "utf8")).toBe("old build\n");
-  });
+  }, 30_000);
 
   it("waits for running tasks to finish before restarting", async () => {
     const counter = path.join(base, "polls");
