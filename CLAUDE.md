@@ -57,7 +57,8 @@ scripts/              self-update.sh (backup, ff-merge, ci, build, test, restart
   from its id (`modelSizeB`), then `modelQuality` glob overrides.
 - **Task priority** (`set_routing` `task_priority`, config `taskPriority`) ranks a task's listed
   providers first, in order, ahead of fit and tier. The first request tag with a list decides.
-- **Write access** is `SWITCHBOARD_ALLOW_WRITE`: `1` for all, or a list of provider ids. Write
+- **Write access** is `SWITCHBOARD_ALLOW_WRITE`: `1` for all, or a list of provider ids. `delegate`
+  without a `mode` is a write where that allows it. Claude's write args are `CLAUDE_AUTO_BUILD`. Write
   requests only route to allowed providers (`RouteRequest.onlyProviders`).
 - **Fleet.** Remote lanes have `Lane.peer`; `buildApp` sends them to `Fleet.invoke`, which pins the
   provider and model on the worker (`ask`/`delegate`, then `get_task` polling, `cancel_task` on

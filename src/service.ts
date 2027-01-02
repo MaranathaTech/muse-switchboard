@@ -32,7 +32,8 @@ export interface AskInput {
 
 export interface DelegateInput extends AskInput {
   cwd?: string;
-  mode: Exclude<Mode, "ask">;
+  /** Unset: write where this switchboard allows it, else the read-only agent mode. */
+  mode?: Exclude<Mode, "ask">;
   sessionId?: string;
 }
 
@@ -238,8 +239,11 @@ export class Switchboard {
     }
   }
 
-  async delegate(input: DelegateInput): Promise<TaskView> {
+  async delegate(request: DelegateInput): Promise<TaskView> {
     const writers = this.config.writeProviders;
+    const mayWrite = writers === "all" || (request.provider ? writers.includes(request.provider.split("@")[0]) : writers.length > 0);
+    // Delegated work is coding work: it may edit unless the caller asks for read-only or writes are off.
+    const input = { ...request, mode: request.mode ?? (mayWrite ? ("write" as const) : ("agent" as const)) };
     if (input.mode === "write" && writers !== "all") {
       if (!writers.length) throw new RequestError("write mode is disabled on this switchboard (set SWITCHBOARD_ALLOW_WRITE=1, or to a list of providers, to enable it)");
       if (input.provider && !writers.includes(input.provider.split("@")[0])) {

@@ -14,10 +14,23 @@ describe("buildCommand", () => {
     const cmd = buildCommand({ spec: spec("claude"), mode: "write", prompt: "fix it", model: "opus", sessionId: "abc" });
     expect(cmd.bin).toBe("claude");
     expect(cmd.stdin).toBe("fix it");
-    expect(cmd.args).toEqual([
-      "-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--strict-mcp-config",
-      "--model", "opus", "--resume", "abc",
-    ]);
+    expect(cmd.args.slice(0, 6)).toEqual(["-p", "--output-format", "json", "--permission-mode", "auto", "--strict-mcp-config"]);
+    expect(cmd.args.slice(-4)).toEqual(["--model", "opus", "--resume", "abc"]);
+  });
+
+  it("lets Claude finish coding runs unattended, but never push to a protected branch, force-push or merge", () => {
+    const chrome = spec("claude").browser!.chrome!.write!;
+    for (const args of [buildCommand({ spec: spec("claude"), mode: "write", prompt: "p" }).args, chrome]) {
+      expect(args[args.indexOf("--permission-mode") + 1]).toBe("auto");
+      expect(args[args.indexOf("--append-system-prompt") + 1]).toMatch(/never commit or push to main, master, dev, develop, prod, production/);
+      const denied = args.slice(args.indexOf("--disallowedTools") + 1);
+      expect(denied).toEqual(expect.arrayContaining(["Bash(git push * main)", "Bash(git push *:main)", "Bash(git push * production)", "Bash(git push --force*)", "Bash(git push * --force*)", "Bash(gh pr merge*)"]));
+    }
+  });
+
+  it("uses Claude's plan mode only for read-only delegates", () => {
+    const mode = (m: "ask" | "agent" | "write") => { const { args } = buildCommand({ spec: spec("claude"), mode: m, prompt: "p" }); return args[args.indexOf("--permission-mode") + 1]; };
+    expect([mode("ask"), mode("agent"), mode("write")]).toEqual(["dontAsk", "plan", "auto"]);
   });
 
   it("starts a new session with an id the switchboard picked, only where sessions persist", () => {

@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- `delegate` does the work by default: without a `mode` it runs as `write` where the switchboard (and
+  the pinned provider) may write, else read-only as before. Pass `mode: "agent"` for read-only work.
+- Claude's write mode finishes coding runs: it uses the `auto` permission mode, so it can run tests and
+  commit. `acceptEdits` refused every shell command in headless runs. It works on its own branch, and
+  pushes to protected branches, force pushes, remote deletes and merges are blocked.
+- Claude's `ask` no longer runs in plan mode; it still has no tools.
+
 ### Added
 - Fleet hubs ask their workers to update after the hub does, so the fleet follows within minutes
   instead of each worker's six-hourly check. Each worker still decides: it updates only when its own
