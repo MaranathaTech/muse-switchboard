@@ -317,6 +317,8 @@ Environment (`~/.config/muse-switchboard/env` for the service):
 | `SWITCHBOARD_HOST` / `SWITCHBOARD_PORT` | `127.0.0.1` / `8790` | Listen address. Keep it on loopback; Tailscale Serve/Funnel proxies to it |
 | `ALLOWED_ROOTS` | `$HOME` | Comma-separated directories `delegate` may work in |
 | `SWITCHBOARD_MACHINE_NAME` | hostname | This machine's name in a fleet |
+| `SWITCHBOARD_HUB` | unset | On a worker: the Tailscale machine name of the hub it joins by itself |
+| `SWITCHBOARD_FLEET_JOIN` | `1` | On a hub: `0` stops your own machines from joining by themselves |
 | `SWITCHBOARD_BROWSER` | `off` | `headless`, `chrome` or `all`: which browsers `ask` and write-mode `delegate` may drive |
 | `SWITCHBOARD_AUTO_UPDATE` | `1` | `0`: updates wait for the user's yes through Muse instead of installing automatically |
 | `SWITCHBOARD_SELF_UPDATE` | `1` | `0` stops `update_switchboard` from updating (checks still work) |
@@ -350,11 +352,23 @@ config file rather than in code.
 One switchboard can be the hub for others, so Muse's work spreads across every spare computer you
 have. Muse connects only to the hub; the other machines run the same switchboard as workers.
 
-1. On each spare machine: `scripts/setup.sh --worker`. It installs everything as usual and
-   prints the `fleet add` command for the hub.
-2. On the hub: `node dist/cli.js fleet add <name> <https://worker.<tailnet>.ts.net/mcp>`. It asks
-   for the worker's `SWITCHBOARD_TOKEN` without echoing it, tests the connection, and saves it to
-   `~/.config/muse-switchboard/fleet.json` (mode 0600). `fleet list` and `fleet remove` manage them.
+On each spare machine, run `scripts/setup.sh --worker`. It finds your hub on your tailnet and the machine
+joins by itself; there is no token to copy. If several of your machines run a switchboard, name the hub:
+`scripts/setup.sh --hub=<machine name>`.
+
+How joining works:
+
+- The worker sends its name and token to that one hub over https, and only if the hub is signed in to the
+  same Tailscale user. It renews this every ten minutes, so a new token or a reset hub needs no work.
+- The hub adds a machine only if its own Tailscale says the machine belongs to the same user and the token
+  works there. Tagged machines and machines shared from other tailnets are refused.
+- So any machine signed in as you can offer itself as a worker, and would then be sent tasks. Set
+  `SWITCHBOARD_FLEET_JOIN=0` on the hub to add workers only by hand.
+- `fleet remove <name>` on the hub also stops the worker from rejoining; `fleet add` lets it back in.
+
+To add one by hand (a tagged machine, say): `node dist/cli.js fleet add <name> <https://worker.<tailnet>.ts.net/mcp>`
+on the hub. It asks for the worker's `SWITCHBOARD_TOKEN` without echoing it, tests the connection, and saves
+it to `~/.config/muse-switchboard/fleet.json` (mode 0600), where joined workers are kept too.
 
 The hub checks every worker once a minute and routes to its providers as if they were local, as
 `<provider>@<machine>` (for example `ollama@mac-mini:gemma4:12b`):

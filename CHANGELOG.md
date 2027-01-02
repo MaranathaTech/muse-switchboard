@@ -15,6 +15,9 @@ All notable changes to this project are documented here. The format follows
 - Claude's `ask` no longer runs in plan mode; it still has no tools.
 
 ### Added
+- Workers join their hub by themselves: `setup.sh --worker` finds the hub on your tailnet, and no token is
+  copied between machines. The hub accepts only machines signed in to its own Tailscale user whose token
+  works. `SWITCHBOARD_HUB` names the hub on a worker; `SWITCHBOARD_FLEET_JOIN=0` turns joining off on a hub.
 - Fleet hubs ask their workers to update after the hub does, so the fleet follows within minutes
   instead of each worker's six-hourly check. Each worker still decides: it updates only when its own
   automatic updates are on, it is idle and it can update, at most once per hub version, and never
