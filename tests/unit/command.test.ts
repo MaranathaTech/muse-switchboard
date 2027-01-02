@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildCommand, childEnv, interpretProcess } from "../../src/providers/command.js";
+import { buildCommand, childEnv, interpretProcess, resumable } from "../../src/providers/command.js";
 import { builtinProviders } from "../../src/providers/builtins.js";
 import type { ProviderSpec } from "../../src/providers/types.js";
 
@@ -18,6 +18,26 @@ describe("buildCommand", () => {
       "-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--strict-mcp-config",
       "--model", "opus", "--resume", "abc",
     ]);
+  });
+
+  it("starts a new session with an id the switchboard picked, only where sessions persist", () => {
+    const id = "0b9d6c1e-3f7a-4b8e-9c2d-5e6f7a8b9c0d";
+    const write = buildCommand({ spec: spec("claude"), mode: "write", prompt: "p", newSessionId: id });
+    expect(write.args.slice(-2)).toEqual(["--session-id", id]);
+    // A resume keeps its own session; ask mode keeps none.
+    expect(buildCommand({ spec: spec("claude"), mode: "write", prompt: "p", sessionId: "abc", newSessionId: id }).args).not.toContain("--session-id");
+    expect(buildCommand({ spec: spec("claude"), mode: "ask", prompt: "p", newSessionId: id }).args).not.toContain("--session-id");
+    expect(buildCommand({ spec: spec("opencode"), mode: "write", prompt: "p", newSessionId: id }).args).not.toContain("--session-id");
+    expect(() => buildCommand({ spec: spec("claude"), mode: "write", prompt: "p", newSessionId: "-x" })).toThrow(/session id/);
+  });
+
+  it("knows which providers and modes can take a follow-up in the same session", () => {
+    expect(resumable(spec("claude"), "write")).toBe(true);
+    expect(resumable(spec("claude"), "ask")).toBe(false);
+    expect(resumable(spec("claude"), "ask", "chrome")).toBe(false);
+    expect(resumable(spec("claude"), "write", "chrome")).toBe(true);
+    for (const id of ["opencode", "mtcode", "openrouter"]) expect(resumable(spec(id), "ask"), id).toBe(true);
+    for (const id of ["ollama", "copilot", "codex"]) expect(resumable(spec(id), "write"), id).toBe(false);
   });
 
   it("puts the prompt in argv for arg-style providers without splitting it", () => {

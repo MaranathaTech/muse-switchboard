@@ -42,6 +42,17 @@ export interface RouteRequest {
   /** When set, only these providers may take the request. */
   onlyProviders?: string[];
   sessionId?: string;
+  /** What a conversation task needs to know while an attempt runs, to take follow-up messages. */
+  hooks?: TurnHooks;
+}
+
+export interface TurnHooks {
+  /** The running attempt's session id, as soon as it is known (picked up front or streamed). */
+  session?(id: string): void;
+  /** A fleet attempt's task on its worker; undefined once the attempt ends. */
+  remoteTask?(task: { peer: string; taskId: string } | undefined): void;
+  /** Every view of that remote task, to mirror forwarded messages. */
+  remoteView?(view: { messages?: unknown }): void;
 }
 
 /** What a running route reports: each attempt start, each failover, and waits for a process slot. */

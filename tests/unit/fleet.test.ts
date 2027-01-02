@@ -408,3 +408,40 @@ describe("fleet urls", () => {
       await expect(writeFleet(file, [peer({ url })]), url).rejects.toThrow(/https/);
   });
 });
+
+describe("fleet messages", () => {
+  it("forwards a message to the worker's task and returns the worker's message id", async () => {
+    const { fleet, calls } = await fleetWith((name) =>
+      name === "send_message" ? { body: { accepted: true, message_id: "m3", state: "queued", position: 1 } } : { body: status() },
+    );
+    expect(await fleet.sendMessage("mac", "remote-task", "more", "next")).toEqual({ ok: true, messageId: "m3", state: "queued" });
+    expect(calls.at(-1)).toEqual({ name: "send_message", args: { task_id: "remote-task", text: "more", mode: "next" } });
+  });
+
+  it("tells an older worker apart from a refused message", async () => {
+    const older = await fleetWith((name) => (name === "send_message" ? { isError: true, body: { error: "MCP error -32602: Tool send_message not found" } } : { body: status() }));
+    expect(await older.fleet.sendMessage("mac", "t", "x", "next")).toEqual({ ok: false, error: "mac runs an older switchboard that can't take messages; update it" });
+    const refused = await fleetWith((name) => (name === "send_message" ? { isError: true, body: { error: "claude keeps no session in ask mode" } } : { body: status() }));
+    expect(await refused.fleet.sendMessage("mac", "t", "x", "next")).toEqual({ ok: false, error: "mac: claude keeps no session in ask mode" });
+    const gone = await fleetWith(() => ({ body: status() }), []);
+    expect(await gone.fleet.sendMessage("mac", "t", "x", "next")).toMatchObject({ ok: false, error: expect.stringMatching(/not in the fleet/) });
+  });
+
+  it("tells the caller which worker task an attempt runs, and each view of it", async () => {
+    let polls = 0;
+    const { fleet } = await fleetWith((name) => {
+      if (name === "delegate") return { body: { task_id: "rt-1", status: "running" } };
+      if (name === "get_task") {
+        return { body: ++polls < 2 ? { status: "running", messages: [{ id: "m1", state: "queued" }] } : { status: "succeeded", messages: [{ id: "m1", state: "delivered" }], outcome: { ok: true, text: "done" } } };
+      }
+      return { body: status() };
+    });
+    const lane = fleet.lanes().find((l) => l.provider.id === "claude@mac")!;
+    const tasks: unknown[] = [];
+    const views: unknown[] = [];
+    const r = await fleet.invoke(lane, { mode: "write", prompt: "p", cwd: "/", hooks: { remoteTask: (t) => tasks.push(t), remoteView: (v) => views.push(v) } }, new AbortController().signal);
+    expect(r.ok).toBe(true);
+    expect(tasks).toEqual([{ peer: "mac", taskId: "rt-1" }, undefined]);
+    expect(views.at(-1)).toMatchObject({ messages: [{ id: "m1", state: "delivered" }] });
+  });
+});

@@ -10,7 +10,8 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { listProjects, resolveWorkdir } from "./shared/paths.js";
 import { APP_DIR, VERSION } from "./shared/version.js";
-import { QueueFullError, type TaskStore, type TaskView } from "./tasks/taskStore.js";
+import { MessageError, QueueFullError, type MessageMode, type TaskStore, type TaskView } from "./tasks/taskStore.js";
+import { conversation } from "./conversation.js";
 import type { Updater } from "./update/update.js";
 import type { Fleet } from "./fleet/fleet.js";
 
@@ -219,8 +220,22 @@ export class Switchboard {
       kind: "ask",
       summary: input.prompt,
       timeoutMs: this.config.askTimeoutMs,
-      run: (signal, report) => this.router.run(req, signal, (p) => report({ ...p })),
+      ...this.conversation(req),
     });
+  }
+
+  /** A task that runs turns: its request first, then one per follow-up message (send_message). */
+  private conversation(req: RouteRequest) {
+    return conversation(req, { router: this.router, catalog: this.catalog, fleet: this.fleet, writeProviders: this.config.writeProviders });
+  }
+
+  async sendMessage(taskId: string, text: string, mode: MessageMode) {
+    try {
+      return await this.tasks.post(taskId, { text, mode });
+    } catch (err) {
+      if (err instanceof MessageError) throw new RequestError(err.message);
+      throw err;
+    }
   }
 
   async delegate(input: DelegateInput): Promise<TaskView> {
@@ -257,7 +272,7 @@ export class Switchboard {
       kind: `delegate:${input.mode}`,
       summary: `[${remote ? `${remote}:${input.cwd ?? ""}` : cwd}] ${input.prompt}`,
       timeoutMs: this.config.taskTimeoutMs,
-      run: (signal, report) => this.router.run(req, signal, (p) => report({ ...p })),
+      ...this.conversation(req),
     });
   }
 
@@ -314,7 +329,7 @@ interface AnswerLike {
 function digestTask(t: TaskView) {
   const { outcome, ...rest } = t;
   if (!outcome) return rest;
-  const o = outcome as { ok: boolean; error?: string; provider?: string; model?: string; text?: string; answers?: AnswerLike[] };
+  const o = outcome as { ok: boolean; error?: string; provider?: string; model?: string; text?: string; answers?: AnswerLike[]; turns?: unknown[] };
   return {
     ...rest,
     outcome: {
@@ -323,6 +338,8 @@ function digestTask(t: TaskView) {
       model: o.model,
       error: o.error,
       text: typeof o.text === "string" ? o.text.slice(0, 500) : undefined,
+      // Earlier turns of a task that took messages; the text above is the last turn's.
+      ...(Array.isArray(o.turns) ? { turns: o.turns.length } : {}),
       ...(Array.isArray(o.answers)
         ? { answers: o.answers.length, answeredBy: o.answers.filter((a) => a.ok).map((a) => a.provider) }
         : {}),

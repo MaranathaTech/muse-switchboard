@@ -157,7 +157,7 @@ describe("MCP over HTTP", () => {
   it("lists the tools", async () => {
     const client = await connect();
     const names = (await client.listTools()).tools.map((t) => t.name).sort();
-    expect(names).toEqual(["ask", "cancel_task", "check_update", "delegate", "fanout", "get_instructions", "get_task", "list_memories", "list_projects", "list_tasks", "read_memory", "set_routing", "switchboard_providers", "task_updates", "update_switchboard"]);
+    expect(names).toEqual(["ask", "cancel_task", "check_update", "delegate", "fanout", "get_instructions", "get_task", "list_memories", "list_projects", "list_tasks", "read_memory", "send_message", "set_routing", "switchboard_providers", "task_updates", "update_switchboard"]);
     await client.close();
   });
 

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { AppConfig } from "./config.js";
@@ -9,7 +10,7 @@ import { Catalog } from "./providers/catalog.js";
 import { scrubCapped, Semaphore } from "./shared/limits.js";
 import { looseTokens, scrub } from "./shared/redact.js";
 import { treeFingerprint } from "./shared/tree.js";
-import { buildCommand, childEnv, interpretProcess, runProcess, type AttemptResult } from "./providers/command.js";
+import { buildCommand, childEnv, interpretProcess, resumable, runProcess, type AttemptResult } from "./providers/command.js";
 import { Router, type Invoke } from "./router/router.js";
 import { Switchboard } from "./service.js";
 import { SettingsStore } from "./settings.js";
@@ -23,11 +24,16 @@ const KIT_PROVIDERS: ReadonlySet<string> = new Set(["mtcode", "openrouter"]);
 export function createCliInvoker(stateDir: string): Invoke {
   return async (lane, req, signal): Promise<AttemptResult> => {
     let cmd;
+    // A conversation task needs the session id before the turn ends, so an interrupt can resume it.
+    const onSession = req.hooks?.session;
+    const picked = onSession && !req.sessionId && lane.provider.sessionIdArgs && resumable(lane.provider, req.mode, req.browser) ? randomUUID() : undefined;
     try {
-      cmd = buildCommand({ spec: lane.provider, mode: req.mode, prompt: req.prompt, model: lane.model, sessionId: req.sessionId, browser: req.browser });
+      cmd = buildCommand({ spec: lane.provider, mode: req.mode, prompt: req.prompt, model: lane.model, sessionId: req.sessionId, newSessionId: picked, browser: req.browser });
     } catch (err) {
       return { ok: false, failure: "error", error: (err as Error).message };
     }
+    if (picked) onSession!(picked);
+    const onStdout = onSession && !picked && lane.provider.parser === "opencode-jsonl" ? sessionSniffer(onSession) : undefined;
     const expand = (vars: Record<string, string> = {}) =>
       Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, v.replaceAll("{stateDir}", stateDir)]));
     const merged: NodeJS.ProcessEnv = { ...process.env, ...expand(lane.provider.env) };
@@ -39,8 +45,25 @@ export function createCliInvoker(stateDir: string): Invoke {
     if (KIT_PROVIDERS.has(lane.provider.id)) merged.MTCODE_HEADLESS = "1";
     // Secrets are stripped after merging, so provider env can never reintroduce an API key.
     const env = childEnv(merged);
-    const proc = await runProcess(cmd, { cwd: req.cwd, env, signal });
+    const proc = await runProcess(cmd, { cwd: req.cwd, env, signal, onStdout });
     return interpretProcess(lane.provider, proc, req.mode);
+  };
+}
+
+const STREAMED_SESSION = /"sessionID"\s*:\s*"((?!-)[A-Za-z0-9_-]{1,100})"/;
+
+/** opencode's JSON events carry the session id from the first line: report the first one seen. */
+function sessionSniffer(report: (id: string) => void): (chunk: string) => void {
+  let tail = "";
+  let found = false;
+  return (chunk) => {
+    if (found) return;
+    const text = tail + chunk;
+    const m = STREAMED_SESSION.exec(text);
+    if (m) {
+      found = true;
+      report(m[1]);
+    } else tail = text.slice(-200);
   };
 }
 

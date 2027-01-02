@@ -256,6 +256,9 @@ const BUILTINS: Builtin[] = [
     },
     modelArgs: ["--model", "{model}"],
     resumeArgs: ["--resume", "{session}"],
+    // `--session-id <uuid>` (in `claude --help`, checked 2027-01-01) names a new session up front, so a
+    // send_message interrupt can resume it before the turn ends.
+    sessionIdArgs: ["--session-id", "{session}"],
     quotaScope: "provider",
     cooldownSeconds: 1800,
     quality: { code: 10, reasoning: 9, writing: 10, research: 8, "long-context": 8, fast: 5, default: 9 },

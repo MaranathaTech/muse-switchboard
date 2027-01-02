@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `send_message`: Muse can talk to a task while it runs.
+  - The message runs as the next turn of the same session, on the same provider and model, with no
+    failover mid-conversation. It works with claude, opencode, mtcode and openrouter; claude's `ask`
+    mode keeps no session, so it refuses, as do providers without sessions.
+  - `next` (the default) waits for the current turn. `interrupt` stops it first and discards its
+    unfinished work. It needs the session id before the turn ends: claude now starts each session
+    under an id the switchboard picks (`--session-id`), and opencode and the kit stream theirs.
+    Otherwise the message is queued instead, and the reply says so.
+  - Messages for a task on a fleet worker are forwarded to the worker, which runs the turns. An
+    older worker's refusal says to update it.
+  - `get_task` and `task_updates` show each message's state (queued, delivering, delivered,
+    refused, with a reason) and the task's `turn`. The outcome is the last turn's; earlier turns
+    are in `outcome.turns`.
+  - Caps: 20 waiting and 100 over a task's life. Message text is never logged or saved. Messages
+    still waiting when a task fails, is canceled, ends or is cut off by a restart are refused.
+
 ### Fixed
 - Regressions from the hardening rounds (round 21):
   - Self-update no longer rolls back whenever an agent worktree sits under `.claude/` in the

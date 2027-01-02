@@ -7,7 +7,9 @@ Status of muse-switchboard as of 2026-12-31.
 - MCP server over Streamable HTTP with bearer-token auth, published on the tailnet with Tailscale Serve (Funnel optional).
 - HTTP front door hardening: path-only logs, rate-limited 401 logging, token-gated `/health` task counts, foreign-`Origin` refusal, token strength check.
 - Tools: `switchboard_providers`, `ask`, `delegate` (agent/write, session resume), `fanout`,
-  `get_task`, `cancel_task`, `list_tasks`, `task_updates`, `list_projects`.
+  `get_task`, `cancel_task`, `list_tasks`, `task_updates`, `list_projects`, `send_message`
+  (follow-up turns in the same session; interrupt; forwarded to fleet workers). Tested with fake
+  CLIs only: not yet run against real claude, opencode or mtcode sessions.
 - Router:
   - `best_fit` (default) and `free_first` strategies, switchable at runtime via `set_routing`
     and per call

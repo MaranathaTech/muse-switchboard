@@ -1,6 +1,6 @@
 // Stands in for a provider CLI. argv[2] picks the behavior; the prompt arrives on stdin.
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 const [behavior, ...rest] = process.argv.slice(2);
 
 if (rest.includes("models")) {
@@ -66,6 +66,32 @@ process.stdin.on("end", () => {
       if (process.env.FAKE_PID_FILE) writeFileSync(process.env.FAKE_PID_FILE, String(h.pid));
       h.unref();
       setTimeout(() => {}, 600_000);
+      return;
+    }
+    case "conv":
+    case "conv-jsonl": {
+      // A CLI with sessions: --resume/-s continues one, --session-id starts one with that id. The input
+      // picks the pace: [slow] answers after 1.5 s, [hang] waits until killed, [fail] exits 1.
+      const flag = (name) => (rest.includes(name) ? rest[rest.indexOf(name) + 1] : undefined);
+      const resumed = flag("--resume") ?? flag("-s");
+      const session = resumed ?? flag("--session-id") ?? `sess-${process.pid}`;
+      if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, `${JSON.stringify({ args: rest, input })}\n`);
+      const jsonl = behavior === "conv-jsonl";
+      if (jsonl) process.stdout.write(`${JSON.stringify({ type: "step_start", sessionID: session })}\n`);
+      const answer = () => {
+        if (input.includes("[fail]")) {
+          process.stderr.write("the agent crashed\n");
+          process.exit(1);
+        }
+        const result = `turn: ${input.trim()} session=${session} resumed=${resumed ?? "no"}`;
+        process.stdout.write(
+          jsonl
+            ? `${JSON.stringify({ type: "text", sessionID: session, part: { text: result } })}\n`
+            : JSON.stringify({ type: "result", subtype: "success", is_error: false, result, session_id: session, total_cost_usd: 0 }),
+        );
+      };
+      if (input.includes("[hang]")) setTimeout(answer, 30_000);
+      else setTimeout(answer, input.includes("[slow]") ? 1500 : 0);
       return;
     }
     case "slow":

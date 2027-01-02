@@ -11,6 +11,8 @@ import type { TaskView } from "../tasks/taskStore.js";
 
 /** Stay under typical client tool-call timeouts; longer work is picked up with get_task. */
 export const MAX_WAIT_SECONDS = 50;
+/** A follow-up message is a prompt too, held to the prompt limit as well. */
+const MAX_MESSAGE_CHARS = 20_000;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SERVER_INSTRUCTIONS =
@@ -209,6 +211,21 @@ export function buildMcpServer(sb: Switchboard, maxPromptChars: number, ctx: { f
       const task = sb.tasks.cancel(a.task_id);
       return task ? json(task) : json({ error: `No task ${a.task_id}` }, true);
     },
+  );
+
+  server.registerTool(
+    "send_message",
+    {
+      title: "Send a message to a running task",
+      description:
+        "Send a follow-up to a queued or running ask or delegate task: it runs as the next turn of the same session, on the same provider (claude, opencode, mtcode and openrouter keep sessions; claude's ask mode does not). Use next (the default) for additions and clarifications; use interrupt only when the message makes the current work wrong or pointless (stop, wrong branch, don't touch X), because it discards the running turn's unfinished work and can leave files partly edited. Follow delivery in get_task or task_updates (messages, turn); the last turn's answer is the outcome and earlier ones are in outcome.turns.",
+      inputSchema: {
+        task_id: z.string().regex(UUID),
+        text: z.string().trim().min(1).max(Math.min(MAX_MESSAGE_CHARS, maxPromptChars)),
+        mode: z.enum(["next", "interrupt"]).default("next"),
+      },
+    },
+    guard(async (a) => json(await sb.sendMessage(a.task_id, a.text, a.mode))),
   );
 
   server.registerTool(

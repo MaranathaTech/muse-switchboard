@@ -9,7 +9,20 @@ export interface Invocation {
   prompt: string;
   model?: string;
   sessionId?: string;
+  /** For a new session on a provider with sessionIdArgs: the id to start it under. */
+  newSessionId?: string;
   browser?: Browser;
+}
+
+/** Claude Code's ask mode runs with this flag, so its sessions can't be resumed. */
+const NO_PERSISTENCE = "--no-session-persistence";
+
+const templateFor = (spec: ProviderSpec, mode: Mode, browser?: Browser) => (browser ? spec.browser?.[browser]?.[mode] : spec.modes[mode]);
+
+/** Whether a run in this mode leaves a session a follow-up turn can resume. */
+export function resumable(spec: ProviderSpec, mode: Mode, browser?: Browser): boolean {
+  const template = templateFor(spec, mode, browser);
+  return !!template && !!spec.resumeArgs && !template.includes(NO_PERSISTENCE);
 }
 
 export interface Command {
@@ -26,14 +39,14 @@ const fill = (template: string[], key: string, value: string) => template.map((t
 
 export function buildCommand(inv: Invocation): Command {
   const { spec } = inv;
-  const template = inv.browser ? spec.browser?.[inv.browser]?.[inv.mode] : spec.modes[inv.mode];
+  const template = templateFor(spec, inv.mode, inv.browser);
   if (!template) {
     throw new Error(inv.browser ? `${spec.id} has no ${inv.browser} browser for ${inv.mode} mode` : `${spec.id} does not support ${inv.mode} mode`);
   }
   if (inv.sessionId && !spec.resumeArgs) throw new Error(`${spec.id} does not support session resume`);
   // A value that starts with "-" would be parsed by the CLI as another option (e.g. opencode --auto).
   if (inv.model?.startsWith("-")) throw new Error(`model must not start with "-"`);
-  if (inv.sessionId?.startsWith("-")) throw new Error(`session id must not start with "-"`);
+  if (inv.sessionId?.startsWith("-") || inv.newSessionId?.startsWith("-")) throw new Error(`session id must not start with "-"`);
   if (inv.prompt.includes("\u0000")) throw new Error("the prompt contains a NUL byte, which no CLI can receive");
   if (spec.promptVia === "arg" && Buffer.byteLength(inv.prompt) > MAX_ARG_PROMPT_BYTES) {
     throw new Error(`${spec.id} takes the prompt as an argument; the prompt exceeds ${MAX_ARG_PROMPT_BYTES} bytes`);
@@ -46,6 +59,7 @@ export function buildCommand(inv: Invocation): Command {
   args.push(...template.map((t) => (t === "{prompt}" ? "\u0000PROMPT" : t)));
   if (inv.model && spec.modelArgs) args.push(...fill(spec.modelArgs, "model", inv.model));
   if (inv.sessionId && spec.resumeArgs) args.push(...fill(spec.resumeArgs, "session", inv.sessionId));
+  else if (inv.newSessionId && spec.sessionIdArgs && !template.includes(NO_PERSISTENCE)) args.push(...fill(spec.sessionIdArgs, "session", inv.newSessionId));
 
   return {
     bin: spec.bin,
@@ -80,7 +94,7 @@ const EXIT_GRACE_MS = 2_000;
 
 export function runProcess(
   cmd: Command,
-  opts: { cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal },
+  opts: { cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal; onStdout?: (chunk: string) => void },
 ): Promise<ProcessResult> {
   return new Promise((resolve) => {
     let child: ChildProcessWithoutNullStreams;
@@ -126,6 +140,7 @@ export function runProcess(
 
     child.stdout.setEncoding("utf8").on("data", (d: string) => {
       if (stdout.length < MAX_STDOUT_CHARS) stdout += d;
+      opts.onStdout?.(d);
     });
     child.stderr.setEncoding("utf8").on("data", (d: string) => {
       stderr = (stderr + d).slice(-MAX_STDERR_CHARS);
