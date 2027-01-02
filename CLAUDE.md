@@ -77,7 +77,7 @@ scripts/              self-update.sh (backup, ff-merge, ci, build, test, restart
   on every call, resolves ids only to files it listed, and runs `scrub` on everything returned.
   Project files must be regular files inside their project (never symlinks); home sources follow a
   dotfile symlink to a user-owned regular file outside `NEVER_FOLLOW_INTO`. Every read goes
-  through `readPinned` (O_NOFOLLOW, same dev and inode as the scan saw).
+  through `readPinned` (O_NOFOLLOW; same dev, inode, size, mtime and ctime as the scan saw, since Linux reuses inodes).
 - **Messages** (`send_message`). `TaskStore.post` holds a per-task inbox; the text stays in memory and
   is never logged or saved. `conversation()` runs follow-up turns on the same lane with the session
   id (`resumeArgs`), never failing over. `resumable()` says whether a mode keeps a session (not with
