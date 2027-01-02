@@ -126,6 +126,7 @@ npm run build
 npm test
 
 step "3/7 AI tools"
+TOOLS_BEFORE="$(present_tools)"
 if [[ $NO_AI_TOOLS == 1 ]]; then
   echo "Skipped (--no-ai-tools)."
 else
@@ -134,6 +135,10 @@ else
   while IFS='|' read -r bin label cmd <&3; do
     tool_wanted "$bin" || { echo "  $bin: skipped"; continue; }
     command -v "$bin" >/dev/null 2>&1 && { echo "  $bin: installed"; continue; }
+    if [[ "$bin" == ollama && -z "$(ollama_model_for "$(gpu_memory_gb)")" ]]; then
+      echo "  ollama: skipped, no GPU with 4 GB or more was found (local models would be too slow here)"
+      continue
+    fi
     if [[ -z "$cmd" ]]; then
       echo "  $bin ($label): install it from the vendor's website"
       continue
@@ -161,15 +166,47 @@ else
     echo "  mtcode: needs git; skipped"
   fi
 fi
+# Ollama needs a model before it can answer: suggest one that fits the GPU, and download it only on a yes.
+if tool_wanted ollama && command -v ollama >/dev/null 2>&1; then
+  OLLAMA_STATE="$(ollama_models_state)"
+  if [[ $OLLAMA_STATE == down && "$OS" == macos ]] && command -v brew >/dev/null 2>&1 && brew list ollama >/dev/null 2>&1; then
+    if ask "Start the Ollama server now and at login? (runs: brew services start ollama)" y; then
+      brew services start ollama || true
+      sleep 3
+      OLLAMA_STATE="$(ollama_models_state)"
+    fi
+  fi
+  GPU_GB="$(gpu_memory_gb)"
+  PICK="$(ollama_model_for "$GPU_GB")"
+  case "$OLLAMA_STATE" in
+    some) echo "  ollama: has models" ;;
+    down) echo "  ollama: installed, but its server is not answering. Start it (the Ollama app, or on Linux: sudo systemctl start ollama)${PICK:+, then run: ollama pull ${PICK%%|*}}" ;;
+    none)
+      if [[ -z "$PICK" ]]; then
+        echo "  ollama: no models yet, and no GPU with 4 GB or more was found, so none is suggested (models would run slowly on the CPU)"
+      else
+        echo "  ollama: no models yet. For ${GPU_GB} GB of GPU memory, ${PICK%%|*} fits (${PICK#*|} download)."
+        if [[ $INTERACTIVE == 1 ]] && ask "Download ${PICK%%|*} now?" y; then
+          ollama pull "${PICK%%|*}" || echo "  The download did not finish; run: ollama pull ${PICK%%|*}"
+        else
+          echo "  To add it later: ollama pull ${PICK%%|*}"
+        fi
+      fi
+      ;;
+  esac
+fi
+# Tools installed by this run have never been set up: sign-in offers them more than a signed-out check.
+NEW_TOOLS="$(new_tools "$TOOLS_BEFORE" "$(present_tools)")"
 
 step "4/7 Signing in"
 if command -v gh >/dev/null 2>&1 && ! gh auth status >/dev/null 2>&1 && [[ $INTERACTIVE == 1 ]]; then
   if ask "Sign in to the GitHub CLI, so a failed update can file its bug report?" y; then gh auth login || true; fi
 fi
+if [[ -n "$NEW_TOOLS" ]]; then echo "Installed now, set up next: $NEW_TOOLS"; fi
 if [[ $INTERACTIVE == 1 ]]; then
-  node dist/cli.js login || true
+  node dist/cli.js login ${NEW_TOOLS:+"--new=$NEW_TOOLS"} || true
 else
-  node dist/cli.js login </dev/null || echo "Some providers need a sign-in; run: node dist/cli.js login"
+  node dist/cli.js login ${NEW_TOOLS:+"--new=$NEW_TOOLS"} </dev/null || echo "Some tools need you; run: node dist/cli.js login"
 fi
 
 step "5/7 Background service"

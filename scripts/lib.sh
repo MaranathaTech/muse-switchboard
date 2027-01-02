@@ -174,6 +174,80 @@ tool_wanted() {
   return 0
 }
 
+# The AI tools' binaries, from install-clis.sh, vendor_tools and the mtcode kit.
+KNOWN_TOOLS="gemini qwen codex copilot claude opencode agy grok ollama mtcode"
+
+# present_tools: the known AI tools on PATH, space-separated.
+present_tools() {
+  local t found=""
+  for t in $KNOWN_TOOLS; do
+    if command -v "$t" >/dev/null 2>&1; then found="$found $t"; fi
+  done
+  printf '%s\n' "${found# }"
+}
+
+# new_tools "<before>" "<after>": provider ids for tools in after but not before, comma-separated.
+# The mtcode kit backs two providers (mtcode and openrouter).
+new_tools() {
+  local t ids=""
+  for t in $2; do
+    case " $1 " in *" $t "*) continue ;; esac
+    ids="$ids,$t"
+    if [[ "$t" == mtcode ]]; then ids="$ids,openrouter"; fi
+  done
+  printf '%s\n' "${ids#,}"
+}
+
+# gpu_memory_gb: whole GB a GPU can give local models (the largest NVIDIA or AMD card, or 70% of an
+# Apple Silicon Mac's unified memory); prints nothing without one. SB_SYSFS replaces /sys in tests.
+gpu_memory_gb() {
+  local best=0 n f bytes
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    for n in $(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | tr -d ' '); do
+      case "$n" in '' | *[!0-9]*) continue ;; esac
+      n=$(((n + 512) / 1024))
+      if ((n > best)); then best=$n; fi
+    done
+  fi
+  for f in "${SB_SYSFS:-/sys}"/class/drm/card*/device/mem_info_vram_total; do
+    [[ -r "$f" && "$(cat "$(dirname "$f")/vendor" 2>/dev/null)" == 0x1002 ]] || continue
+    bytes="$(cat "$f")"
+    case "$bytes" in '' | *[!0-9]*) continue ;; esac
+    n=$(((bytes + 536870912) / 1073741824))
+    if ((n > best)); then best=$n; fi
+  done
+  if [[ "$(uname -s)" == Darwin ]] && command -v sysctl >/dev/null 2>&1 && [[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" == 1 ]]; then
+    bytes="$(sysctl -n hw.memsize 2>/dev/null)"
+    case "$bytes" in '' | *[!0-9]*) ;; *)
+      n=$((bytes / 1073741824 * 7 / 10))
+      if ((n > best)); then best=$n; fi
+      ;;
+    esac
+  fi
+  if ((best > 0)); then echo "$best"; fi
+}
+
+# ollama_model_for <GB>: "tag|download size" of the largest model that fits with room for its context,
+# or nothing below 4 GB. Tags and sizes checked against registry.ollama.ai on 2027-01-01.
+ollama_model_for() {
+  local gb="${1:-0}"
+  case "$gb" in '' | *[!0-9]*) gb=0 ;; esac
+  if ((gb >= 100)); then echo "qwen3.5:122b|81.4 GB"
+  elif ((gb >= 28)); then echo "qwen3.5:35b|22.1 GB"
+  elif ((gb >= 22)); then echo "qwen3.5:27b|17.5 GB"
+  elif ((gb >= 9)); then echo "qwen3.5:9b|6.6 GB"
+  elif ((gb >= 6)); then echo "qwen3.5:4b|3.3 GB"
+  elif ((gb >= 4)); then echo "qwen3.5:2b|2.7 GB"
+  fi
+}
+
+# ollama_models_state: "some", "none", or "down" when the Ollama server does not answer.
+ollama_models_state() {
+  local list
+  list="$(ollama list 2>/dev/null)" || { echo down; return 0; }
+  if [[ -n "$(printf '%s\n' "$list" | tail -n +2 | tr -d '[:space:]')" ]]; then echo some; else echo none; fi
+}
+
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }

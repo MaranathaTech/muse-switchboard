@@ -11,6 +11,7 @@ import { defaultStateDir, loadConfig, loadProviderConfig } from "./config.js";
 import { createHttpServer, defaultOrigins } from "./mcp/httpServer.js";
 import { Catalog, type Lane } from "./providers/catalog.js";
 import { childEnv, type AttemptResult } from "./providers/command.js";
+import { formatReadiness, readiness, wantsSignIn, type ProbeOutcome } from "./providers/readiness.js";
 import { log } from "./shared/logger.js";
 import { tailscaleCli } from "./shared/tailscale.js";
 import { VERSION } from "./shared/version.js";
@@ -180,11 +181,33 @@ function printProbe({ lane, result, seconds }: ProbeResult): void {
   out(`${result.ok ? "PASS" : "FAIL"} ${lane.key.padEnd(40)} ${seconds}s  ${detail}`);
 }
 
-async function probe(only: string[]): Promise<void> {
-  const { results } = await probeProviders(only);
-  if (!results.length) out("No installed providers to probe.");
+/** Splits `--new=a,b` (the tools setup installed this run) from the provider ids. */
+function probeArgs(args: string[]): { only: string[]; installedNow: Set<string> } {
+  const installedNow = new Set<string>();
+  const only: string[] = [];
+  for (const a of args) {
+    if (a.startsWith("--new=")) a.slice(6).split(",").map((x) => x.trim()).filter(Boolean).forEach((x) => installedNow.add(x));
+    else only.push(a);
+  }
+  return { only, installedNow };
+}
+
+const outcome = (r: ProbeResult): ProbeOutcome => ({ id: r.lane.provider.id, ok: r.result.ok, failure: r.result.failure, error: r.result.error });
+
+/** The Ready / Needs you table for every installed provider; false when one needs the user. */
+function printReadiness(catalog: Catalog, results: ProbeResult[], only: string[]): boolean {
+  const statuses = catalog.statuses().filter((s) => !only.length || only.includes(s.id));
+  const rows = readiness(statuses, results.map(outcome), (id) => catalog.spec(id));
+  out("");
+  formatReadiness(rows).forEach((line) => out(line));
+  return rows.every((r) => r.ready);
+}
+
+async function probe(args: string[]): Promise<void> {
+  const { only } = probeArgs(args);
+  const { results, catalog } = await probeProviders(only);
   results.forEach(printProbe);
-  if (results.some((r) => !r.result.ok)) process.exitCode = 1;
+  if (!printReadiness(catalog, results, only)) process.exitCode = 1;
 }
 
 function runAttached(bin: string, args: string[]): Promise<number | null> {
@@ -195,38 +218,42 @@ function runAttached(bin: string, args: string[]): Promise<number | null> {
   });
 }
 
-/** Probe every provider and walk the user through signing in to each one that reports it is signed out. */
-async function login(only: string[]): Promise<void> {
-  const { results } = await probeProviders(only);
+/**
+ * Probe every provider and walk the user through signing in: to each one that reports it is signed out,
+ * and to each tool installed this run (`--new=`) that fails for a reason a first sign-in could fix.
+ */
+async function login(args: string[]): Promise<void> {
+  const { only, installedNow } = probeArgs(args);
+  const { results, catalog } = await probeProviders(only);
   results.forEach(printProbe);
-  const signedOut = results.filter((r) => !r.result.ok && r.result.failure === "auth" && r.lane.provider.loginArgs);
-  if (!signedOut.length) {
-    out("\nNo provider needs signing in.");
-    return;
-  }
-  if (!process.stdin.isTTY) {
+  const toSignIn = results.filter((r) => wantsSignIn(outcome(r), r.lane.provider, installedNow.has(r.lane.provider.id)));
+  let final = results;
+  if (toSignIn.length && !process.stdin.isTTY) {
     out("\nSign in to these from a terminal (run `muse-switchboard login` interactively):");
-    for (const { lane } of signedOut) out(`  ${lane.provider.bin} ${lane.provider.loginArgs!.join(" ")}   ${lane.provider.login}`);
-    process.exitCode = 1;
-    return;
+    for (const { lane } of toSignIn) out(`  ${[lane.provider.bin, ...lane.provider.loginArgs!].join(" ")}   ${lane.provider.login}`);
+  } else if (toSignIn.length) {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    const answers: ProbeResult[] = [];
+    for (const r of toSignIn) {
+      const p = r.lane.provider;
+      const reply = (await rl.question(`\nSign in to ${p.label} now? [Y/n] `)).trim().toLowerCase();
+      if (reply.startsWith("n")) continue;
+      rl.pause();
+      out(`Starting ${[p.bin, ...p.loginArgs!].join(" ")}. ${p.login}`);
+      await runAttached(p.bin, p.loginArgs!);
+      rl.resume();
+      answers.push(r);
+    }
+    rl.close();
+    if (answers.length) {
+      out("\nRe-testing:");
+      const retested = new Set(answers.map((r) => r.lane.provider.id));
+      const { results: after } = await probeProviders([...retested]);
+      after.forEach(printProbe);
+      final = [...results.filter((r) => !retested.has(r.lane.provider.id)), ...after];
+    }
   }
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const answers: ProbeResult[] = [];
-  for (const r of signedOut) {
-    const p = r.lane.provider;
-    const reply = (await rl.question(`\nSign in to ${p.label} now? [Y/n] `)).trim().toLowerCase();
-    if (reply.startsWith("n")) continue;
-    rl.pause();
-    out(`Starting ${p.bin} ${p.loginArgs!.join(" ")}. ${p.login}`);
-    await runAttached(r.lane.provider.bin, p.loginArgs!);
-    rl.resume();
-    answers.push(r);
-  }
-  rl.close();
-  if (!answers.length) return;
-  out("\nRe-testing:");
-  const { results: after } = await probeProviders(answers.map((r) => r.lane.provider.id));
-  after.forEach(printProbe);
+  if (!printReadiness(catalog, final, only)) process.exitCode = 1;
 }
 
 /** Reads a secret from stdin: hidden typing on a terminal, the first line of piped input otherwise. */
@@ -350,7 +377,9 @@ Usage:
   muse-switchboard serve            start the MCP server (configure with env vars, see README)
   muse-switchboard doctor           show which AI CLIs are installed and how to sign in
   muse-switchboard probe [ids...]   send a test prompt to each installed provider
-  muse-switchboard login [ids...]   sign in to every provider that reports it is signed out
+  muse-switchboard login [ids...] [--new=ids]
+                                    sign in to every provider that reports it is signed out (--new: tools
+                                    just installed, offered sign-in on any failure); ends with what is ready
   muse-switchboard fleet list       show the worker machines this hub can use
   muse-switchboard fleet add <name> <url>   add a worker (asks for its token, tests it first)
   muse-switchboard fleet remove <name>      stop using a worker (it cannot rejoin by itself)

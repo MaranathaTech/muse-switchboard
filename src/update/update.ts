@@ -8,6 +8,7 @@ const run = promisify(execFile);
 const GIT_TIMEOUT_MS = 30_000;
 /** A run still marked "running" after this long is treated as dead, so a crash cannot block updates forever. */
 const STALE_RUN_MS = 20 * 60_000;
+const COMMIT_ID = /^[0-9a-f]{7,40}$/;
 
 export interface VersionRef {
   version: string;
@@ -38,6 +39,10 @@ export interface UpdateCheck {
   autoUpdate: boolean;
   reason?: string;
   lastUpdate?: UpdateStatus;
+  /** Set when checked against a hub's commit: that commit, as the worker resolved it. */
+  target?: string;
+  /** Checked against a hub's commit: this machine already has commits past it (it never goes back). */
+  ahead?: boolean;
 }
 
 export interface UpdaterOptions {
@@ -47,6 +52,8 @@ export interface UpdaterOptions {
   enabled: boolean;
   /** SWITCHBOARD_AUTO_UPDATE: install updates without asking (still backed up and rolled back on failure). */
   auto?: boolean;
+  /** SWITCHBOARD_HUB is set: this worker takes its hub's version, so its own update timer stays off. */
+  followsHub?: boolean;
   /** Starts scripts/self-update.sh outside the service, which it restarts. */
   launch?: (args: string[]) => void;
 }
@@ -87,7 +94,9 @@ export class Updater {
     }
   }
 
-  async check(): Promise<UpdateCheck> {
+  /** Against the newest upstream commit, or with `target` (a fleet hub's commit) against that commit on upstream. */
+  async check(target?: string): Promise<UpdateCheck> {
+    if (target !== undefined && !COMMIT_ID.test(target)) throw new Error("The target must be a commit id (7 to 40 hex characters)");
     await this.recoverIfNeeded();
     const pkgVersion = JSON.parse(await readFile(path.join(this.opts.appDir, "package.json"), "utf8")).version as string;
     const lastUpdate = await this.lastUpdate();
@@ -112,20 +121,33 @@ export class Updater {
     } catch (err) {
       return { ...none(`could not reach ${remote}: ${(err as Error).message.split("\n")[0]}`), current };
     }
-    const behind = Number(await this.git("rev-list", "--count", `HEAD..${upstream}`));
-    const latest = await this.versionAt(upstream);
-    const changes = behind ? (await this.git("log", "--format=%s", "-n", "20", `HEAD..${upstream}`)).split("\n").filter(Boolean) : [];
+    let to = upstream;
+    let ahead: boolean | undefined;
+    if (target !== undefined) {
+      const resolved = await this.git("rev-parse", "--verify", "--quiet", `${target}^{commit}`).catch(() => "");
+      const onUpstream = !!resolved && (await this.git("merge-base", "--is-ancestor", resolved, upstream).then(() => true, () => false));
+      if (!onUpstream) return { ...none(`the hub's version ${target} is not on this machine's upstream branch (${upstream})`), current, target };
+      to = resolved;
+      const head = await this.git("rev-parse", "HEAD");
+      ahead = head !== resolved && (await this.git("merge-base", "--is-ancestor", resolved, "HEAD").then(() => true, () => false));
+    }
+    const behind = Number(await this.git("rev-list", "--count", `HEAD..${to}`));
+    const latest = await this.versionAt(to);
+    const changes = behind ? (await this.git("log", "--format=%s", "-n", "20", `HEAD..${to}`)).split("\n").filter(Boolean) : [];
     const dirty = (await this.git("status", "--porcelain", "--untracked-files=no")) !== "";
     const reason = !this.opts.enabled
       ? "self-update is turned off (SWITCHBOARD_SELF_UPDATE=0)"
       : dirty
         ? "the checkout has local changes; commit or stash them first"
-        : !behind
-          ? undefined
-          : (await this.git("merge-base", "--is-ancestor", "HEAD", upstream).then(() => false, () => true))
-            ? "the checkout has commits that are not upstream, so it cannot fast-forward"
-            : undefined;
-    return { current, latest, behind, changes, updateAvailable: behind > 0, canUpdate: behind > 0 && !reason, autoUpdate: this.autoOn(), reason, lastUpdate };
+        : ahead
+          ? "this machine is ahead of the hub; it never goes back to an older version"
+          : !behind
+            ? undefined
+            : (await this.git("merge-base", "--is-ancestor", "HEAD", to).then(() => false, () => true))
+              ? "the checkout has commits that are not upstream, so it cannot fast-forward"
+              : undefined;
+    const hub = target === undefined ? {} : { target: latest.commit, ahead: !!ahead };
+    return { current, latest, behind, changes, updateAvailable: behind > 0, canUpdate: behind > 0 && !reason, autoUpdate: this.autoOn(), reason, lastUpdate, ...hub };
   }
 
   private autoOn(): boolean {
@@ -136,6 +158,7 @@ export class Updater {
   async autoUpdate(idle: boolean): Promise<{ started: boolean; reason?: string; to?: VersionRef }> {
     if (!this.opts.enabled) return { started: false, reason: "self-update is turned off (SWITCHBOARD_SELF_UPDATE=0)" };
     if (!this.opts.auto) return { started: false, reason: "automatic updates are off (SWITCHBOARD_AUTO_UPDATE=0)" };
+    if (this.opts.followsHub) return { started: false, reason: "this worker follows its hub's version; the hub starts its updates" };
     if (!idle) return { started: false, reason: "busy: tasks are running" };
     const c = await this.check();
     if (!c.canUpdate) return { started: false, reason: c.reason ?? "already up to date" };
@@ -160,7 +183,7 @@ export class Updater {
     return true;
   }
 
-  async start(): Promise<{ started: true; from: VersionRef; to: VersionRef }> {
+  async start(target?: string): Promise<{ started: true; from: VersionRef; to: VersionRef }> {
     // One start at a time in this process; the script holds its own lock across processes.
     if (this.starting) throw new Error("An update is already starting; check_update shows its progress");
     this.starting = true;
@@ -174,7 +197,7 @@ export class Updater {
       await this.writeStatus({ state: "running", step: "checking", startedAt: new Date().toISOString(), pid: process.pid });
       let c: UpdateCheck;
       try {
-        c = await this.check();
+        c = await this.check(target);
         if (!c.updateAvailable) throw new Error(`Already up to date (${c.current.version}, ${c.current.commit})${c.reason ? `: ${c.reason}` : ""}`);
         if (!c.canUpdate) throw new Error(`Cannot update: ${c.reason}`);
       } catch (err) {
@@ -183,7 +206,8 @@ export class Updater {
         throw err;
       }
       await this.writeStatus({ state: "running", step: "starting", from: c.current, to: c.latest, startedAt: new Date().toISOString(), pid: process.pid });
-      (this.opts.launch ?? launchDetached)([path.join(APP_DIR, "scripts", "self-update.sh"), this.opts.appDir, this.opts.stateDir]);
+      const script = [path.join(APP_DIR, "scripts", "self-update.sh"), this.opts.appDir, this.opts.stateDir];
+      (this.opts.launch ?? launchDetached)(c.target ? [...script, c.target] : script);
       return { started: true, from: c.current, to: c.latest! };
     } finally {
       this.starting = false;

@@ -57,8 +57,22 @@ describe("decideUpdate", () => {
     expect(decideUpdate(check(), idle)).toEqual({ update: true });
   });
 
-  it("never nudges a worker whose own automatic updates are off", () => {
+  it("updates a worker that follows the hub's commit whatever its own automatic-update setting", () => {
+    expect(decideUpdate(check({ autoUpdate: false, target: "abc123", ahead: false }), idle)).toEqual({ update: true });
+  });
+
+  it("leaves an older worker, which cannot take the hub's commit, to its own automatic-update setting", () => {
     expect(decideUpdate(check({ autoUpdate: false }), idle)).toMatchObject({ update: false, final: false, reason: expect.stringMatching(/automatic updates are off/) });
+  });
+
+  it("never sends a worker back: one ahead of the hub is done for this commit", () => {
+    const d = decideUpdate(check({ updateAvailable: false, canUpdate: false, target: "abc123", ahead: true, reason: "this machine is ahead of the hub" }), idle);
+    expect(d).toMatchObject({ update: false, final: true, ahead: true, reason: expect.stringMatching(/ahead of the hub/) });
+  });
+
+  it("keeps SWITCHBOARD_SELF_UPDATE=0 on a worker as its stop switch", () => {
+    const d = decideUpdate(check({ canUpdate: false, target: "abc123", ahead: false, reason: "self-update is turned off (SWITCHBOARD_SELF_UPDATE=0)" }), idle);
+    expect(d).toMatchObject({ update: false, final: false, reason: expect.stringMatching(/SWITCHBOARD_SELF_UPDATE=0/) });
   });
 
   it("declines with the worker's own reason when it cannot update (local changes, self-update off)", () => {
@@ -88,7 +102,7 @@ function fakeWorker(name: string, reply: (tool: string) => { isError?: boolean; 
   const peer: NudgePeer = {
     name, version: "1.2.0", capacity: idle,
     call: async (tool, args) => {
-      calls.push(`${tool}${args.confirm ? "(confirm)" : ""}`);
+      calls.push(`${tool}${args.confirm ? "(confirm)" : ""}${args.commit ? `@${String(args.commit)}` : ""}`);
       return { isError: false, ...reply(tool) };
     },
     ...over,
@@ -112,7 +126,7 @@ describe("FleetUpdates", () => {
     await u.tick();
     clock.t += 60 * MIN;
     await u.tick();
-    expect(w.calls).toEqual(["check_update", "update_switchboard(confirm)"]);
+    expect(w.calls).toEqual(["check_update@abc123", "update_switchboard(confirm)@abc123"]);
     expect(u.view("mac")).toMatchObject({ result: "started", lastNudge: new Date(10 * MIN).toISOString() });
     expect((await stat(file)).mode & 0o777).toBe(0o600);
     // A restarted hub remembers the nudge.
@@ -122,14 +136,32 @@ describe("FleetUpdates", () => {
     expect(JSON.parse(await readFile(file, "utf8")).mac).toMatchObject({ commit: "abc123", result: "started" });
   });
 
-  it("never asks a worker with automatic updates off to update", async () => {
+  it("updates a worker to the hub's commit even with its own automatic updates off", async () => {
+    const w = fakeWorker("pi", (tool) => ({ body: tool === "check_update" ? check({ autoUpdate: false, target: "abc123", ahead: false }) : { started: true } }));
+    const { u } = await updates([w.peer], { t: 10 * MIN });
+    await u.tick();
+    expect(w.calls).toEqual(["check_update@abc123", "update_switchboard(confirm)@abc123"]);
+  });
+
+  it("records a worker ahead of the hub and leaves it there", async () => {
+    const w = fakeWorker("fast", () => ({ body: check({ updateAvailable: false, canUpdate: false, target: "abc123", ahead: true, reason: "this machine is ahead of the hub" }) }));
+    const clock = { t: 10 * MIN };
+    const { u } = await updates([w.peer], clock);
+    await u.tick();
+    clock.t += 120 * MIN;
+    await u.tick();
+    expect(w.calls).toEqual(["check_update@abc123"]);
+    expect(u.view("fast")).toMatchObject({ result: "ahead" });
+  });
+
+  it("never asks an older worker with automatic updates off to update", async () => {
     const w = fakeWorker("pi", () => ({ body: check({ autoUpdate: false }) }));
     const clock = { t: 10 * MIN };
     const { u } = await updates([w.peer], clock);
     await u.tick();
     clock.t += 31 * MIN;
     await u.tick();
-    expect(w.calls).toEqual(["check_update", "check_update"]);
+    expect(w.calls).toEqual(["check_update@abc123", "check_update@abc123"]);
     expect(u.view("pi")).toMatchObject({ result: "declined", reason: expect.stringMatching(/automatic updates are off/) });
   });
 
@@ -140,7 +172,7 @@ describe("FleetUpdates", () => {
     await u.tick();
     clock.t += 120 * MIN;
     await u.tick();
-    expect(w.calls).toEqual(["check_update"]);
+    expect(w.calls).toEqual(["check_update@abc123"]);
     expect(u.view("old")).toMatchObject({ result: "unsupported" });
   });
 

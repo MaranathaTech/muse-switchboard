@@ -32,8 +32,12 @@ Status of muse-switchboard as of 2026-12-31.
 - Hardening round 5 (tasks and fleet): time-based task cursors with reset, prompt remote cancel,
   coalesced digest saves with byte caps, worker session-id checks. Unit tested; not yet run against
   a real worker machine.
-- Fleet update nudges: a hub asks workers behind it to update (the worker's own settings decide),
-  once per hub commit. Tested with fake workers over real MCP HTTP; not yet run across machines.
+- Workers follow the hub's version: the hub sends its commit, the worker takes it only from its
+  own upstream branch and never goes back. The updater and self-update.sh are tested against real
+  git repos; the hub side uses fake workers over real MCP HTTP. Not yet run across machines.
+- Setup finishes what it installs (sign-in for new tools on any failure, a Ready / Needs you list)
+  and installs Ollama only with a 4 GB+ GPU, suggesting a model that fits. Helpers tested with fake
+  GPU tools; `login --new` checked by hand against fake tools. Not yet run on a fresh machine.
 - Write-mode failover: fails over when the working tree is unchanged (fingerprinted before and after
   each attempt, round 21), stops when it changed; env opt-ins and headless are forced per request.
 - Round 21 (regressions from hardening): linear-time redaction, type-annotation-safe password rules,

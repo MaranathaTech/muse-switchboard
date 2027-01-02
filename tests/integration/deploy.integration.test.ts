@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { access, chmod, constants, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { access, chmod, constants, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -352,6 +352,86 @@ describe("installing dependencies and tools (scripts/lib.sh)", () => {
     expect(await wanted({})).toBe("claude\nollama\nagy");
     expect(await wanted({ SKIP_TOOLS: "claude, ollama" })).toBe("agy");
     expect(await wanted({ NO_AI_TOOLS: "1" })).toBe("");
+  });
+
+  it("lists the AI tools on PATH, and which ones this run installed as provider ids", async () => {
+    const bin = await tmp();
+    for (const t of ["claude", "ollama", "unrelated"]) {
+      await writeFile(path.join(bin, t), "#!/bin/sh\n");
+      await chmod(path.join(bin, t), 0o755);
+    }
+    expect(await sh("present_tools", { HOME: "/tmp", PATH: `${bin}:/usr/bin:/bin` })).toBe("claude ollama");
+    expect(await sh('new_tools "claude gemini" "claude gemini codex mtcode"', { HOME: "/tmp" })).toBe("codex,mtcode,openrouter");
+    expect(await sh('new_tools "claude" "claude"', { HOME: "/tmp" })).toBe("");
+    expect(await sh('new_tools "" "ollama"', { HOME: "/tmp" })).toBe("ollama");
+  });
+
+  describe("local models by hardware", () => {
+    /** A PATH with only the basic tools the helpers use, plus fakes: this machine's own GPU tools never leak in. */
+    async function toolbox(fakes: Record<string, string> = {}) {
+      const dir = await tmp();
+      for (const t of ["cat", "dirname", "tr", "uname", "tail", "grep", "head", "sed"]) {
+        const real = (await run("/bin/sh", ["-c", `command -v ${t}`])).stdout.trim();
+        await run("ln", ["-s", real, path.join(dir, t)]);
+      }
+      for (const [name, body] of Object.entries(fakes)) {
+        await rm(path.join(dir, name), { force: true });
+        await writeFile(path.join(dir, name), `#!/bin/sh\n${body}\n`);
+        await chmod(path.join(dir, name), 0o755);
+      }
+      return dir;
+    }
+    const gb = async (fakes: Record<string, string>, sysfs?: string) =>
+      sh("gpu_memory_gb", { HOME: "/tmp", PATH: await toolbox(fakes), SB_SYSFS: sysfs ?? (await tmp()) });
+
+    it("reads the largest NVIDIA GPU's memory, rounded to whole GB", async () => {
+      expect(await gb({ "nvidia-smi": 'printf "8000\\n12288\\n"' })).toBe("12");
+    });
+
+    it("reads an AMD GPU's VRAM from sysfs and ignores other vendors' cards", async () => {
+      const sysfs = await tmp();
+      const card = async (n: number, vendor: string, bytes: number) => {
+        const d = path.join(sysfs, `class/drm/card${n}/device`);
+        await mkdir(d, { recursive: true });
+        await writeFile(path.join(d, "vendor"), `${vendor}\n`);
+        await writeFile(path.join(d, "mem_info_vram_total"), `${bytes}\n`);
+      };
+      await card(0, "0x8086", 64 * 2 ** 30);
+      await card(1, "0x1002", 16 * 2 ** 30);
+      expect(await gb({}, sysfs)).toBe("16");
+    });
+
+    it("counts 70% of an Apple Silicon Mac's memory, and nothing on an Intel Mac", async () => {
+      const mac = (arm: string) => ({
+        uname: 'echo Darwin',
+        sysctl: `case "$2" in hw.optional.arm64) echo ${arm} ;; hw.memsize) echo ${32 * 2 ** 30} ;; esac`,
+      });
+      expect(await gb(mac("1"))).toBe("22");
+      expect(await gb(mac("0"))).toBe("");
+    });
+
+    it("finds nothing on a machine without a GPU", async () => {
+      expect(await gb({})).toBe("");
+    });
+
+    it("suggests the largest model that fits, and none below 4 GB", async () => {
+      const pick = (n: string) => sh(`ollama_model_for ${n}`, { HOME: "/tmp" });
+      expect(await pick("")).toBe("");
+      expect(await pick("3")).toBe("");
+      expect(await pick("4")).toBe("qwen3.5:2b|2.7 GB");
+      expect(await pick("8")).toBe("qwen3.5:4b|3.3 GB");
+      expect(await pick("12")).toBe("qwen3.5:9b|6.6 GB");
+      expect(await pick("24")).toBe("qwen3.5:27b|17.5 GB");
+      expect(await pick("32")).toBe("qwen3.5:35b|22.1 GB");
+      expect(await pick("128")).toBe("qwen3.5:122b|81.4 GB");
+    });
+
+    it("says whether Ollama has models, has none, or is not answering", async () => {
+      const state = async (body: string) => sh("ollama_models_state", { HOME: "/tmp", PATH: await toolbox({ ollama: body }) });
+      expect(await state('echo "NAME ID SIZE MODIFIED"; echo "qwen3.5:9b 56671c2ab938 6.6 GB now"')).toBe("some");
+      expect(await state('echo "NAME ID SIZE MODIFIED"')).toBe("none");
+      expect(await state('echo "could not connect to ollama server" >&2; exit 1')).toBe("down");
+    });
   });
 
   const platform = `${process.platform === "darwin" ? "darwin" : "linux"}-${process.arch === "arm64" ? "arm64" : "x64"}`;

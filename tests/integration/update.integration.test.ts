@@ -85,6 +85,50 @@ describe("Updater.check", () => {
   });
 });
 
+describe("Updater with a hub's commit as the target", () => {
+  const updater = (launched: string[][] = []) => new Updater({ appDir: app, stateDir: state, enabled: true, auto: false, launch: (args) => void launched.push(args) });
+
+  it("checks against the hub's commit instead of the newest upstream one", async () => {
+    const hub = (await git(upstream, "rev-parse", "HEAD")).slice(0, 12);
+    await commitVersion(upstream, "0.3.0", "Newer than the hub");
+    await git(upstream, "push", "-q", "origin", "HEAD:main");
+    const c = await updater().check(hub);
+    expect(c).toMatchObject({ target: hub, latest: { version: "0.2.0", commit: hub }, behind: 1, updateAvailable: true, canUpdate: true });
+    expect(c.changes).toEqual(["Add a feature"]);
+  });
+
+  it("never goes back: a worker past the hub's commit reports that it is ahead", async () => {
+    const hub = (await git(app, "rev-parse", "HEAD")).slice(0, 12);
+    await git(app, "fetch", "-q", "origin");
+    await git(app, "merge", "-q", "--ff-only", "origin/main");
+    const c = await updater().check(hub);
+    expect(c).toMatchObject({ target: hub, updateAvailable: false, canUpdate: false, ahead: true, reason: expect.stringMatching(/ahead of the hub/) });
+    expect(await updater().check((await git(app, "rev-parse", "HEAD")).slice(0, 12))).toMatchObject({ updateAvailable: false, ahead: false });
+  });
+
+  it("refuses a commit that is not on the upstream branch, or is not a commit id", async () => {
+    await git(upstream, "checkout", "-qb", "side");
+    await commitVersion(upstream, "9.9.9", "Not on main");
+    await git(upstream, "push", "-q", "origin", "side");
+    const side = (await git(upstream, "rev-parse", "HEAD")).slice(0, 12);
+    expect(await updater().check(side)).toMatchObject({ canUpdate: false, reason: expect.stringMatching(/not on this machine's upstream/) });
+    expect(await updater().check("deadbeefdeadbeef")).toMatchObject({ canUpdate: false, reason: expect.stringMatching(/not on this machine's upstream/) });
+    await expect(updater().check("--all")).rejects.toThrow(/commit id/);
+  });
+
+  it("hands the target to the update script", async () => {
+    const launched: string[][] = [];
+    const hub = (await git(upstream, "rev-parse", "HEAD")).slice(0, 12);
+    await expect(updater(launched).start(hub)).resolves.toMatchObject({ started: true, to: { commit: hub } });
+    expect(launched).toEqual([[SCRIPT, app, state, hub]]);
+  });
+
+  it("turns its own update timer off on a worker that follows its hub", async () => {
+    const u = new Updater({ appDir: app, stateDir: state, enabled: true, auto: true, followsHub: true, launch: () => undefined });
+    expect(await u.autoUpdate(true)).toMatchObject({ started: false, reason: expect.stringMatching(/follows its hub/) });
+  });
+});
+
 describe("Updater.autoUpdate", () => {
   const updater = (over: { auto?: boolean; enabled?: boolean } = {}) => {
     const launched: string[][] = [];
@@ -127,10 +171,10 @@ describe("scripts/self-update.sh", () => {
     return bin;
   }
 
-  async function update(env: Record<string, string>) {
+  async function update(env: Record<string, string>, target?: string) {
     const from = await git(app, "rev-parse", "HEAD");
     await writeFile(path.join(state, "update-status.json"), JSON.stringify({ state: "running" }));
-    await run("/bin/bash", [SCRIPT, app, state], {
+    await run("/bin/bash", [SCRIPT, app, state, ...(target === undefined ? [] : [target])], {
       env: {
         PATH: process.env.PATH!,
         HOME: base,
@@ -159,6 +203,29 @@ describe("scripts/self-update.sh", () => {
     const backup = path.join(state, "backups", (await readdir(path.join(state, "backups")))[0]);
     expect(await readFile(path.join(backup, "dist/cli.js"), "utf8")).toBe("old build\n");
     expect((await readFile(path.join(backup, "commit"), "utf8")).trim()).toBe(from);
+  });
+
+  it("updates to a hub's commit, never past it", async () => {
+    const hub = await git(upstream, "rev-parse", "HEAD");
+    await commitVersion(upstream, "0.3.0", "Newer than the hub");
+    await git(upstream, "push", "-q", "origin", "HEAD:main");
+    const { status } = await update({}, hub.slice(0, 12));
+    expect(status).toMatchObject({ state: "succeeded", to: { version: "0.2.0", commit: hub.slice(0, 12) } });
+    expect(await git(app, "rev-parse", "HEAD")).toBe(hub);
+  });
+
+  it("refuses a target that is not on the upstream branch, or not a commit id, and changes nothing", async () => {
+    await git(upstream, "checkout", "-qb", "side");
+    await commitVersion(upstream, "9.9.9", "Not on main");
+    await git(upstream, "push", "-q", "origin", "side");
+    const side = await git(upstream, "rev-parse", "HEAD");
+    for (const target of [side, "zz;touch pwned", "-h"]) {
+      const { from, status } = await update({}, target);
+      expect(status).toMatchObject({ state: "failed", step: "target" });
+      expect(status.report).toBeUndefined();
+      expect(await git(app, "rev-parse", "HEAD")).toBe(from);
+    }
+    await expect(readFile(path.join(app, "pwned"))).rejects.toThrow();
   });
 
   it("rolls back to the backup and files a sanitized bug report when a step fails", async () => {

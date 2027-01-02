@@ -150,14 +150,15 @@ export class Switchboard {
     return { version: VERSION, instructions: body.trim() };
   }
 
-  checkUpdate() {
-    return this.updater.check();
+  /** `commit`: a fleet hub's version, checked against this machine's upstream branch. */
+  checkUpdate(commit?: string) {
+    return this.updater.check(commit);
   }
 
-  async update() {
+  async update(commit?: string) {
     try {
       return {
-        ...(await this.updater.start()),
+        ...(await this.updater.start(commit)),
         hint: "The switchboard restarts during the update. Call check_update in a minute or two for the result.",
       };
     } catch (err) {

@@ -69,6 +69,14 @@ describe("loadConfig", () => {
     expect(cfg.providers.find((p) => p.id === "claude")?.priority).toBe(1);
   });
 
+  it("keeps workers on the hub's version even when the hub's own automatic updates are off", async () => {
+    const dir = await tmp();
+    const load = (env: Record<string, string>) => loadConfig({ SWITCHBOARD_TOKEN: TOKEN, SWITCHBOARD_CONFIG: "", ALLOWED_ROOTS: dir, ...env });
+    expect((await load({})).fleetUpdate).toBe(true);
+    expect((await load({ SWITCHBOARD_AUTO_UPDATE: "0" })).fleetUpdate).toBe(true);
+    expect((await load({ SWITCHBOARD_FLEET_UPDATE: "0" })).fleetUpdate).toBe(false);
+  });
+
   it("defaults to best_fit routing and accepts a strategy from the file", async () => {
     const dir = await tmp();
     const file = path.join(dir, "config.json");

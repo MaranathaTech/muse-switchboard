@@ -18,11 +18,23 @@ All notable changes to this project are documented here. The format follows
 - Workers join their hub by themselves: `setup.sh --worker` finds the hub on your tailnet, and no token is
   copied between machines. The hub accepts only machines signed in to its own Tailscale user whose token
   works. `SWITCHBOARD_HUB` names the hub on a worker; `SWITCHBOARD_FLEET_JOIN=0` turns joining off on a hub.
-- Fleet hubs ask their workers to update after the hub does, so the fleet follows within minutes
-  instead of each worker's six-hourly check. Each worker still decides: it updates only when its own
-  automatic updates are on, it is idle and it can update, at most once per hub version, and never
-  to a version it rolled back. `switchboard_providers` shows the result per worker;
-  `SWITCHBOARD_FLEET_UPDATE=0` turns it off (default: the hub's `SWITCHBOARD_AUTO_UPDATE`).
+- Workers run the hub's version. After the hub updates, by itself or with your yes, it moves each
+  worker that is behind to the hub's exact commit, whatever the worker's own automatic-update
+  setting. `check_update` and `update_switchboard` take an optional `commit` for this; the worker
+  takes it only if that commit is already on its own upstream branch, so a hub picks the version,
+  never the code. A worker never goes back: one past the hub shows as `ahead`. Updates still wait
+  until the worker is idle, are backed up and rolled back on failure, and a commit that rolled back
+  is not retried. A worker with `SWITCHBOARD_HUB` turns its own six-hourly check off.
+  `SWITCHBOARD_SELF_UPDATE=0` on a worker stops it; `SWITCHBOARD_FLEET_UPDATE=0` on the hub turns
+  it off. Hub automatic updates stay optional. Older workers keep their own setting until updated.
+  `switchboard_providers` shows the result per worker.
+- Setup finishes configuring what it installs. A tool installed in that run is offered its sign-in
+  on any failing test, not only a signed-out one, and `probe` and `login` end with a Ready / Needs
+  you list giving the command that fixes each problem. Tools you already had are only reported.
+  Installed tools with nothing to test, such as Ollama without models, are listed too.
+- Setup installs Ollama only with a GPU that has 4 GB or more: NVIDIA, AMD or Apple Silicon (70% of
+  its memory). It suggests the largest `qwen3.5` model that fits when Ollama has none, and downloads
+  it only on an interactive yes. Ollama with models is left alone.
 - `send_message`: Muse can talk to a task while it runs.
   - The message runs as the next turn of the same session, on the same provider and model, with no
     failover mid-conversation. It works with claude, opencode, mtcode and openrouter; claude's `ask`

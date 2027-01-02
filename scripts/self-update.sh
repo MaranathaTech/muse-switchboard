@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Update a muse-switchboard checkout in place, started by the update_switchboard tool or auto-update:
-#   scripts/self-update.sh <app dir> <state dir>
+#   scripts/self-update.sh <app dir> <state dir> [commit]   (commit: a fleet hub's version, on upstream)
 #   scripts/self-update.sh --recover <app dir> <state dir>   (roll back an updater that died mid-run)
 # Backs up the build and commit, fast-forwards to upstream, installs, builds, tests, waits until the
 # service is idle, restarts it and waits for the new version to answer. Any failure restores the backup,
@@ -25,6 +25,7 @@ if [[ "${1:-}" == --recover ]]; then
 fi
 APP="$1"
 STATE="$2"
+TARGET="${3:-}"
 STATUS="$STATE/update-status.json"
 LOCK="$STATE/update.lock"
 HAVE_LOCK=0
@@ -338,6 +339,16 @@ REMOTE="${UPSTREAM%%/*}"
 # Nothing has changed yet if the fetch fails: no rollback, no restart, no bug report.
 step_args fetch git fetch --quiet "$REMOTE" || { status failed fetch; exit 1; }
 TO="$(git rev-parse "$UPSTREAM")"
+# A hub's commit must already be on the upstream branch: a hub can pick the version, never the code.
+if [[ -n "$TARGET" ]]; then
+  if ! [[ "$TARGET" =~ ^[0-9a-f]{7,40}$ ]]; then status failed target "" "the target is not a commit id; nothing was changed"; exit 1; fi
+  T="$(git rev-parse --verify --quiet "$TARGET^{commit}")" || T=""
+  if [[ -z "$T" ]] || ! git merge-base --is-ancestor "$T" "$TO"; then
+    status failed target "" "$TARGET is not on $UPSTREAM; nothing was changed"
+    exit 1
+  fi
+  TO="$T"
+fi
 TO_VERSION="$(git show "$TO:package.json" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).version)')"
 step_args merge git merge --quiet --ff-only "$TO" || rollback merge
 # Keep the working dependencies aside, on the same filesystem, in case the install fails.

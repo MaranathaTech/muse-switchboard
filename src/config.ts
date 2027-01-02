@@ -118,7 +118,7 @@ export interface AppConfig {
   selfUpdate: boolean;
   /** SWITCHBOARD_AUTO_UPDATE: install updates without asking; on unless "0". */
   autoUpdate: boolean;
-  /** SWITCHBOARD_FLEET_UPDATE: ask workers behind this hub to update themselves. Default: autoUpdate. */
+  /** SWITCHBOARD_FLEET_UPDATE: move workers behind this hub to its version; on unless "0", whatever autoUpdate says. */
   fleetUpdate?: boolean;
   /** Workers this hub may send work to (fleet.json, 0600). */
   fleetFile: string;
@@ -254,7 +254,7 @@ export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<
     appDir: APP_DIR,
     selfUpdate: env.SWITCHBOARD_SELF_UPDATE !== "0",
     autoUpdate: env.SWITCHBOARD_AUTO_UPDATE !== "0",
-    fleetUpdate: env.SWITCHBOARD_FLEET_UPDATE === undefined ? env.SWITCHBOARD_AUTO_UPDATE !== "0" : env.SWITCHBOARD_FLEET_UPDATE !== "0",
+    fleetUpdate: env.SWITCHBOARD_FLEET_UPDATE !== "0",
     browsers: parseBrowsers(env.SWITCHBOARD_BROWSER),
     fleetFile: fleetFile(env),
     ...(env.SWITCHBOARD_HUB?.trim() ? { hub: env.SWITCHBOARD_HUB.trim() } : {}),

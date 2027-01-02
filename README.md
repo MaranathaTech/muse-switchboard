@@ -179,16 +179,20 @@ the internet. It is safe to re-run. The seven steps:
    so no sudo), git, Tailscale and the GitHub CLI. Only curl must already be there.
 2. Builds and runs the tests.
 3. Installs every AI tool: the npm CLIs, each vendor's installer (Claude Code, opencode,
-   Antigravity, Grok Build, Ollama) and the mtcode kit, which asks for a provider key.
-4. Walks you through signing in to every provider that reports it is signed out, and to the GitHub
-   CLI for bug reports.
+   Antigravity, Grok Build) and the mtcode kit, which asks for a provider key. Ollama is installed
+   only with a GPU that has 4 GB or more (NVIDIA, AMD, or Apple Silicon, counted at 70% of its
+   memory). If Ollama has no models, setup suggests the largest `qwen3.5` model that fits and
+   downloads it only if you say yes; Ollama with models is left alone.
+4. Sets up what it just installed: each new tool is offered its sign-in if its test fails for any
+   reason, not only a signed-out one. Tools you already had are offered sign-in only when signed
+   out. It also offers the GitHub CLI sign-in for bug reports.
 5. Installs the background service (systemd on Linux, launchd on macOS). It asks which folders
    Muse may work in, whether agents may edit files, whether to share memories, which browsers to
    allow and whether to install updates automatically.
 6. Publishes it on your tailnet with Tailscale Serve (`--funnel` publishes on the internet instead).
    A re-run keeps an existing Funnel publish unless you pass `--tailnet`.
-7. Tests every provider, prints the Muse connection steps, and offers to copy the token to your
-   clipboard.
+7. Tests every provider and lists what is ready and what still needs you, with the command for
+   each. Then it prints the Muse connection steps and offers to copy the token to your clipboard.
 
 Options: `--yes` (accept every default), `--roots=DIR[,DIR]`, `--allow-write`,
 `--memories=all|SOURCE[,SOURCE]`, `--browser=all|headless|chrome`, `--no-auto-update`,
@@ -258,8 +262,8 @@ pasting anything again.
 Updates install automatically: every six hours (first ten minutes after start), when nothing is
 running, the service checks upstream and updates itself. `SWITCHBOARD_AUTO_UPDATE=0` (or
 `setup.sh --no-auto-update`) turns that off; Muse then asks you before each update and runs
-`update_switchboard` with your yes. A fleet hub also asks its workers to follow (see [A fleet of
-machines](#a-fleet-of-machines)); each worker's own setting still decides. Either way, the update runs `scripts/self-update.sh` outside the
+`update_switchboard` with your yes. Either way, a fleet hub then moves its workers to its own
+version (see [A fleet of machines](#a-fleet-of-machines)). Each update runs `scripts/self-update.sh` outside the
 service:
 
 1. Backs up the current build and commit to `~/.local/state/muse-switchboard/backups/` (the three
@@ -321,6 +325,7 @@ Environment (`~/.config/muse-switchboard/env` for the service):
 | `SWITCHBOARD_FLEET_JOIN` | `1` | On a hub: `0` stops your own machines from joining by themselves |
 | `SWITCHBOARD_BROWSER` | `off` | `headless`, `chrome` or `all`: which browsers `ask` and write-mode `delegate` may drive |
 | `SWITCHBOARD_AUTO_UPDATE` | `1` | `0`: updates wait for the user's yes through Muse instead of installing automatically |
+| `SWITCHBOARD_FLEET_UPDATE` | `1` | On a hub: `0` stops moving workers to the hub's version |
 | `SWITCHBOARD_SELF_UPDATE` | `1` | `0` stops `update_switchboard` from updating (checks still work) |
 | `SWITCHBOARD_BUG_REPORTS` | `1` | `0` stops failed updates from filing a GitHub issue |
 | `SWITCHBOARD_MEMORIES` | `0` | `all` shares every memory source with Muse; a comma list such as `claude,projects` shares only those |
@@ -395,13 +400,23 @@ Each worker keeps its own settings: write access, browsers and allowed folders a
 machine doing the work. The hub applies its own write and browser settings first, so remote work
 must pass both. Memory sharing stays on the hub.
 
-Workers follow the hub's updates right away. After the hub updates, it asks each worker that is
-behind (an older version, or a commit the worker hasn't installed) to update itself, once per hub
-version. The worker decides: it only updates when its own automatic updates are on, it is idle and
-it can update (no local changes), and never to a version it already rolled back. A worker that
-declines is asked again no sooner than 30 minutes later. `switchboard_providers` shows each
-worker's last answer under `fleet[].update`. `SWITCHBOARD_FLEET_UPDATE=0` on the hub turns this
-off; it defaults to the hub's own `SWITCHBOARD_AUTO_UPDATE`.
+Workers run the hub's version. Automatic updates on the hub are optional; however the hub gets a
+new version, it then moves every worker that is behind to its exact commit, whatever the worker's
+own automatic-update setting:
+
+- The worker takes the commit only if it is already on the worker's own upstream branch (GitHub), so
+  the hub chooses the version, never the code.
+- It never goes back: a worker with commits past the hub stays where it is and shows as `ahead`.
+- It still waits until the worker is idle, backs up first and rolls back on failure, and never
+  retries a commit it rolled back. A worker that can't update now is asked again no sooner than 30
+  minutes later.
+- A worker with `SWITCHBOARD_HUB` (set by `setup.sh --worker`) turns its own six-hourly check off,
+  so it never runs ahead of the hub. A worker added by hand keeps its own check: set
+  `SWITCHBOARD_AUTO_UPDATE=0` on it to keep it exactly on the hub's version.
+- `SWITCHBOARD_SELF_UPDATE=0` on a worker stops its updates, and the hub shows why.
+  `SWITCHBOARD_FLEET_UPDATE=0` on the hub turns this off for the whole fleet.
+- `switchboard_providers` shows each worker's last answer under `fleet[].update`. Workers on a
+  release older than this keep their own setting until they update once.
 
 A failed write task is never handed to a second agent (the first may have edited files), locally or
 across the fleet; the error says so. A browser task can hold a process slot until its ask or task

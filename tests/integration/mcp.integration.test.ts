@@ -367,6 +367,10 @@ describe("MCP over HTTP", () => {
     expect(unconfirmed.isError).toBe(true);
     const refused = await call(client, "update_switchboard", { confirm: true });
     expect(refused).toMatchObject({ isError: true, body: { error: expect.stringMatching(/up to date|Cannot update/) } });
+    for (const commit of ["--all", "HEAD~1", "ABCDEF1", "abc"]) {
+      expect((await client.callTool({ name: "check_update", arguments: { commit } })).isError).toBe(true);
+      expect((await client.callTool({ name: "update_switchboard", arguments: { confirm: true, commit } })).isError).toBe(true);
+    }
     await client.close();
   });
 

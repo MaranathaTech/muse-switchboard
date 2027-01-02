@@ -30,6 +30,7 @@ src/
     parsers.ts        stdout parsers per CLI output format
     signals.ts        quota/auth classification and retry-after parsing from CLI output
     catalog.ts        which CLIs are installed, model discovery, Lane construction
+    readiness.ts      probe/login's Ready / Needs you list, and which failures get a sign-in offer
   ledger/ledger.ts    rolling-window usage counts and cooldowns, persisted JSON
   router/router.ts    ranking by strategy (best_fit: fit → tier; free_first: tier → fit; then priority → health → LRU) and failover
   tasks/taskStore.ts  async tasks: progress reports, seq cursor for task_updates, long-poll waits, message inbox, saved to tasks.json (unfinished ones load as interrupted)
@@ -50,6 +51,12 @@ scripts/              self-update.sh (backup, ff-merge, ci, build, test, restart
 - **Instructions** Muse follows live in `docs/muse-instructions.md`, served by `get_instructions` and
   read fresh on every call. `docs/muse-orchestrator-prompt.md` is only the short bootstrap pasted
   into Muse. Update the brief whenever tools change.
+- **Setup configures what it installs.** `setup.sh` records `present_tools` before step 3 and
+  passes `new_tools` as `login --new=<ids>`; `wantsSignIn` offers those a sign-in on any failure
+  except `unavailable` and `quota`, others only on `auth`. Ollama: `gpu_memory_gb` (nvidia-smi,
+  AMD sysfs via `SB_SYSFS`, 70% of Apple Silicon RAM) and `ollama_model_for` in lib.sh decide
+  whether to install it and which model to suggest; a pull needs an interactive yes. Tests fake
+  the GPU tools on a minimal PATH (`toolbox` in deploy.integration.test.ts).
 - **Self-update** runs outside the service: a transient `systemd-run --user` unit on Linux (the
   service's cgroup dies on restart) or a detached process group elsewhere. The script re-execs from
   a temp copy because `git merge` rewrites it mid-run. Its test seams are `SB_*_CMD` variables.
@@ -65,10 +72,15 @@ scripts/              self-update.sh (backup, ff-merge, ci, build, test, restart
   abort). Plain ids never match `<id>@<peer>`, so a worker cannot forward the work again. Cloud
   tiers share the hub's quota key; local tier or `separateAccounts` get `@peer` keys.
   `RouteRequest.machine` pins a machine (`""` = the hub); with a machine, a plain provider id
-  matches that machine's lane. `FleetUpdates` (fleet/updates.ts) runs after each fleet refresh:
-  a worker behind the hub gets `check_update`, then `update_switchboard` only if the worker's own
-  `autoUpdate` and `canUpdate` are true and it is idle; once per hub commit (`fleet-update.json`),
-  30 minutes between tries, never a version the worker rolled back.
+  matches that machine's lane. `FleetUpdates` (fleet/updates.ts) runs after each fleet refresh and
+  moves workers to the hub's commit: `check_update {commit}`, then `update_switchboard {commit}`
+  when the worker can update and is idle, whatever its own `autoUpdate`. The worker's `Updater`
+  takes a target only if it is on its own upstream branch, never goes back (`ahead`), and
+  `self-update.sh`'s third argument re-checks that. Workers echo `target`; an older worker without
+  it keeps the old rule (its own `autoUpdate`). Once per hub commit (`fleet-update.json`), 30
+  minutes between tries, never a commit the worker rolled back. `Updater.followsHub`
+  (`SWITCHBOARD_HUB` set) turns the worker's own timer off. On unless `SWITCHBOARD_FLEET_UPDATE=0`,
+  independent of the hub's `SWITCHBOARD_AUTO_UPDATE`.
 - **Per-browser env:** `ProviderSpec.browserEnv[browser]` is added to a child's env only for requests
   with that browser (the kit's `MTCODE_HEADLESS_CHROME` opt-in); `childEnv` still strips keys after.
 - **Browsing** is off unless `SWITCHBOARD_BROWSER` is set. `ProviderSpec.browser[headless|chrome][mode]`

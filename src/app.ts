@@ -133,9 +133,10 @@ export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvo
   await tasks.load();
   const scratchDir = path.join(config.stateDir, "ask-scratch");
   await mkdir(scratchDir, { recursive: true, mode: 0o700 });
-  const updater = new Updater({ appDir: config.appDir, stateDir: config.stateDir, enabled: config.selfUpdate, auto: config.autoUpdate });
+  const updater = new Updater({ appDir: config.appDir, stateDir: config.stateDir, enabled: config.selfUpdate, auto: config.autoUpdate, followsHub: !!config.hub });
   const fleetUpdates = new FleetUpdates({
-    enabled: config.selfUpdate && (config.fleetUpdate ?? config.autoUpdate),
+    // Workers follow the hub's version however the hub got it: by itself or with the user's yes.
+    enabled: config.fleetUpdate !== false,
     file: path.join(config.stateDir, "fleet-update.json"),
     hubVersion: VERSION,
     hubCommit: () => updater.headCommit(),

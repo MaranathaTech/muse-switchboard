@@ -22,7 +22,7 @@ export interface NudgePeer {
 /** What happened on the last attempt for one worker. `final` means: done for this hub commit. */
 export interface NudgeRecord {
   commit: string;
-  result: "started" | "declined" | "failed" | "current" | "unsupported";
+  result: "started" | "declined" | "failed" | "current" | "ahead" | "unsupported";
   reason?: string;
   at: number;
   final: boolean;
@@ -35,6 +35,9 @@ interface WorkerCheck {
   reason?: string;
   latest?: { commit?: string };
   lastUpdate?: { state?: string; to?: { commit?: string } };
+  /** Echoed by workers that can take the hub's commit; older ones leave it out. */
+  target?: string;
+  ahead?: boolean;
 }
 
 /** a < b for dotted numeric versions; a prerelease sorts before its release. Unparseable: false. */
@@ -62,9 +65,13 @@ export function shouldCheck(i: { now: number; startedAt: number; hubVersion: str
   return null;
 }
 
-/** Whether to call the worker's update_switchboard after its check_update reply. The worker's settings decide. */
-export function decideUpdate(c: WorkerCheck, capacity: Capacity): { update: true } | { update: false; reason: string; final: boolean; current?: boolean } {
-  if (c.autoUpdate !== true) return { update: false, final: false, reason: "automatic updates are off on the worker" };
+/**
+ * Whether to call the worker's update_switchboard after its check_update reply. A worker that can take the
+ * hub's commit follows the hub whatever its own automatic-update setting; an older one keeps its own rule.
+ */
+export function decideUpdate(c: WorkerCheck, capacity: Capacity): { update: true } | { update: false; reason: string; final: boolean; current?: boolean; ahead?: boolean } {
+  if (typeof c.target !== "string" && c.autoUpdate !== true) return { update: false, final: false, reason: "automatic updates are off on the worker" };
+  if (c.ahead) return { update: false, final: true, ahead: true, reason: c.reason ?? "the worker is ahead of the hub" };
   if (!c.updateAvailable) return { update: false, final: true, current: true, reason: "already up to date" };
   const last = c.lastUpdate;
   if (last && (last.state === "rolled_back" || last.state === "failed") && last.to?.commit && last.to.commit === c.latest?.commit) {
@@ -76,7 +83,7 @@ export function decideUpdate(c: WorkerCheck, capacity: Capacity): { update: true
 }
 
 export interface FleetUpdatesOptions {
-  /** Hub SWITCHBOARD_SELF_UPDATE and SWITCHBOARD_FLEET_UPDATE both on. */
+  /** SWITCHBOARD_FLEET_UPDATE on the hub (default on). */
   enabled: boolean;
   file: string;
   hubVersion: string;
@@ -87,10 +94,12 @@ export interface FleetUpdatesOptions {
   startedAt?: number;
 }
 
-/** After each fleet refresh, asks workers behind the hub to update themselves, at most once per hub commit. */
+/** After each fleet refresh, moves workers behind the hub to the hub's commit, at most once per hub commit. */
 export class FleetUpdates {
   private records?: Record<string, NudgeRecord>;
   private hubKey?: string;
+  /** The hub's commit, sent to workers as their target; undefined when the hub is not a git checkout. */
+  private hubCommit?: string;
   private running = false;
   private readonly now: () => number;
   private readonly startedAt: number;
@@ -111,7 +120,10 @@ export class FleetUpdates {
     this.running = true;
     try {
       await this.load();
-      this.hubKey ??= (await this.opts.hubCommit().catch(() => undefined)) ?? `v${this.opts.hubVersion}`;
+      if (this.hubKey === undefined) {
+        this.hubCommit = await this.opts.hubCommit().catch(() => undefined);
+        this.hubKey = this.hubCommit ?? `v${this.opts.hubVersion}`;
+      }
       for (const peer of this.opts.peers()) await this.consider(peer, this.hubKey);
     } catch (err) {
       log.warn("fleet update check failed", { error: (err as Error).message.slice(0, 300) });
@@ -125,13 +137,14 @@ export class FleetUpdates {
     if (shouldCheck({ now: this.now(), startedAt: this.startedAt, hubVersion: this.opts.hubVersion, hubKey, worker: peer, record }) !== null) return;
     let next: Omit<NudgeRecord, "commit" | "at">;
     try {
-      const checked = await this.callTool(peer, "check_update", {});
+      const target = this.hubCommit ? { commit: this.hubCommit } : {};
+      const checked = await this.callTool(peer, "check_update", target);
       if (checked.missing) next = { result: "unsupported", reason: "the worker runs an older switchboard without update tools", final: true };
       else {
         const d = decideUpdate((checked.body ?? {}) as WorkerCheck, peer.capacity);
-        if (!d.update) next = { result: d.current ? "current" : "declined", reason: d.reason, final: d.final };
+        if (!d.update) next = { result: d.ahead ? "ahead" : d.current ? "current" : "declined", reason: d.reason, final: d.final };
         else {
-          const started = await this.callTool(peer, "update_switchboard", { confirm: true });
+          const started = await this.callTool(peer, "update_switchboard", { confirm: true, ...target });
           next = started.missing
             ? { result: "unsupported", reason: "the worker runs an older switchboard without update tools", final: true }
             : { result: "started", final: true };

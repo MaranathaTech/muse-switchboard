@@ -54,6 +54,8 @@ const routing = {
     .describe("Override routing for this call: best_fit (strongest model for the task) or free_first (spend free tiers first)"),
 };
 
+const COMMIT = z.string().regex(/^[0-9a-f]{7,40}$/, "a commit id: 7 to 40 lowercase hex characters");
+
 function json(value: unknown, isError = false): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify(value, null, 1) }], isError };
 }
@@ -251,9 +253,9 @@ export function buildMcpServer(sb: Switchboard, maxPromptChars: number, ctx: { f
       title: "Check for a switchboard update",
       description:
         "The installed switchboard version and commit, whether a newer one is available upstream (with its changes), whether it can update itself, and how the last update went (lastUpdate, with a bug report link if it rolled back). Call once a day and tell the user about new versions.",
-      inputSchema: {},
+      inputSchema: { commit: COMMIT.optional().describe("Fleet hubs only: compare with this commit (the hub's version) instead of the newest one") },
     },
-    guard(async () => json(await sb.checkUpdate())),
+    guard(async (a) => json(await sb.checkUpdate(a.commit))),
   );
 
   server.registerTool(
@@ -262,9 +264,12 @@ export function buildMcpServer(sb: Switchboard, maxPromptChars: number, ctx: { f
       title: "Update the switchboard",
       description:
         "Update to the latest version. Only call this after the user has said yes. It backs up the current version, then pulls, installs, builds, tests and restarts; if any step fails it restores the backup and files a bug report. The switchboard restarts, so call check_update a minute or two later for the result.",
-      inputSchema: { confirm: z.literal(true).describe("Must be true: the user agreed to update") },
+      inputSchema: {
+        confirm: z.literal(true).describe("Must be true: the user agreed to update"),
+        commit: COMMIT.optional().describe("Fleet hubs only: update to this commit (the hub's version); it must already be on upstream"),
+      },
     },
-    guard(async () => json(await sb.update())),
+    guard(async (a) => json(await sb.update(a.commit))),
   );
 
   server.registerTool(
