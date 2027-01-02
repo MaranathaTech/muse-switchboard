@@ -205,6 +205,7 @@ node dist/cli.js doctor          # what is installed, how to sign in, publishing
 node dist/cli.js login           # sign in to every provider that reports it is signed out
 node dist/cli.js fleet list      # worker machines this hub can use (fleet add / fleet remove)
 node dist/cli.js probe           # sends "PONG" through every installed provider
+node scripts/eval-live.mjs       # live capability eval: everything Muse uses, end to end (real requests)
 scripts/install-clis.sh          # npm-installable CLIs
 scripts/install-service.sh       # background service (reads ALLOWED_ROOTS, SWITCHBOARD_ALLOW_WRITE)
 scripts/publish.sh [--funnel]    # prints https://<machine>.<tailnet>.ts.net/mcp (--replace to take over another app's port 443)

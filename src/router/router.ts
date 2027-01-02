@@ -138,7 +138,8 @@ export class Router {
     for (let lane of this.opts.lanes()) {
       const p = lane.provider;
       if (req.browser ? !p.browser?.[req.browser]?.[req.mode] : !p.modes[req.mode]) continue;
-      if (req.provider && p.id !== req.provider) continue;
+      // With a machine pinned, "claude" means that machine's claude lane ("claude@<machine>").
+      if (req.provider && p.id !== req.provider && !(req.machine && !req.provider.includes("@") && baseId(p.id) === req.provider)) continue;
       if (req.exclude?.includes(p.id)) continue;
       if (req.onlyProviders && !req.onlyProviders.includes(baseId(p.id))) continue;
       if (req.machine !== undefined && (lane.peer ?? "") !== req.machine) continue;

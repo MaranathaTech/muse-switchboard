@@ -22,8 +22,13 @@ All notable changes to this project are documented here. The format follows
     are in `outcome.turns`.
   - Caps: 20 waiting and 100 over a task's life. Message text is never logged or saved. Messages
     still waiting when a task fails, is canceled, ends or is cut off by a restart are refused.
+- `scripts/eval-live.mjs`: a live capability eval that drives the running switchboard as Muse does
+  (every provider, delegates, the push rule, `send_message`, MCP, browsing, memories, a temporary
+  hub and worker). It costs real requests.
 
 ### Fixed
+- `provider: "claude"` with `machine` now picks that machine's claude lane; before, it matched
+  nothing, because remote lanes are named `claude@<machine>`.
 - Regressions from the hardening rounds (round 21):
   - Self-update no longer rolls back whenever an agent worktree sits under `.claude/` in the
     checkout: a `vitest.config.ts` limits the suite to `tests/`, and `.claude/` is ignored by git.

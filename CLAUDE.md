@@ -114,6 +114,7 @@ npm run test:unit
 npm run test:integration     # spawns tests/fixtures/fake-cli.mjs; starts a real HTTP server on port 0
 node dist/cli.js doctor      # real CLIs on this machine
 node dist/cli.js probe       # costs one request per installed provider
+node scripts/eval-live.mjs   # live capability eval through the running service (real requests)
 ```
 
 ## Conventions

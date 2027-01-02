@@ -511,3 +511,20 @@ describe("write failover when the tree is untouched (round 21)", () => {
     expect(calls).toEqual(["claude@mac", "codex@mac"]);
   });
 });
+
+describe("provider plus machine", () => {
+  it("a plain provider id with machine picks that provider's lane on the machine", async () => {
+    const local = laneFor(spec("claude", { priority: 1 }));
+    const remote = { ...laneFor(spec("claude@mac", { priority: 1 })), peer: "mac" };
+    const other = { ...laneFor(spec("codex@mac", { priority: 0 })), peer: "mac" };
+    const { router, calls } = setup([local, remote, other], {});
+    expect(await router.run(req({ provider: "claude", machine: "mac" }), signal())).toMatchObject({ ok: true, provider: "claude@mac" });
+    expect(calls).toEqual(["claude@mac"]);
+  });
+
+  it("a plain provider id without machine still never matches a remote lane", async () => {
+    const remote = { ...laneFor(spec("claude@mac", { priority: 1 })), peer: "mac" };
+    const { router } = setup([remote], {});
+    expect((await router.run(req({ provider: "claude" }), signal())).ok).toBe(false);
+  });
+});
