@@ -43,7 +43,11 @@ async function serve(): Promise<void> {
   // An updater that died mid-run (reboot, OOM) is rolled back as soon as the service is up again.
   app.updater.recoverIfNeeded().catch((err) => log.error("update recovery check failed", { error: String(err) }));
   const fleetRefresh = setInterval(() => {
-    app.fleet.refresh().then(() => app.tasks.kick()).catch((err) => log.error("fleet refresh failed", { error: String(err) }));
+    app.fleet
+      .refresh()
+      .then(() => app.tasks.kick())
+      .then(() => app.fleetUpdates.tick())
+      .catch((err) => log.error("fleet refresh failed", { error: String(err) }));
   }, FLEET_REFRESH_MS);
   fleetRefresh.unref();
   const autoUpdate = () => {

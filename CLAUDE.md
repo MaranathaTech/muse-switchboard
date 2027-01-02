@@ -63,7 +63,11 @@ scripts/              self-update.sh (backup, ff-merge, ci, build, test, restart
   provider and model on the worker (`ask`/`delegate`, then `get_task` polling, `cancel_task` on
   abort). Plain ids never match `<id>@<peer>`, so a worker cannot forward the work again. Cloud
   tiers share the hub's quota key; local tier or `separateAccounts` get `@peer` keys.
-  `RouteRequest.machine` pins a machine (`""` = the hub); delegate defaults to the hub.
+  `RouteRequest.machine` pins a machine (`""` = the hub); with a machine, a plain provider id
+  matches that machine's lane. `FleetUpdates` (fleet/updates.ts) runs after each fleet refresh:
+  a worker behind the hub gets `check_update`, then `update_switchboard` only if the worker's own
+  `autoUpdate` and `canUpdate` are true and it is idle; once per hub commit (`fleet-update.json`),
+  30 minutes between tries, never a version the worker rolled back.
 - **Per-browser env:** `ProviderSpec.browserEnv[browser]` is added to a child's env only for requests
   with that browser (the kit's `MTCODE_HEADLESS_CHROME` opt-in); `childEnv` still strips keys after.
 - **Browsing** is off unless `SWITCHBOARD_BROWSER` is set. `ProviderSpec.browser[headless|chrome][mode]`

@@ -255,7 +255,8 @@ pasting anything again.
 Updates install automatically: every six hours (first ten minutes after start), when nothing is
 running, the service checks upstream and updates itself. `SWITCHBOARD_AUTO_UPDATE=0` (or
 `setup.sh --no-auto-update`) turns that off; Muse then asks you before each update and runs
-`update_switchboard` with your yes. Either way, the update runs `scripts/self-update.sh` outside the
+`update_switchboard` with your yes. A fleet hub also asks its workers to follow (see [A fleet of
+machines](#a-fleet-of-machines)); each worker's own setting still decides. Either way, the update runs `scripts/self-update.sh` outside the
 service:
 
 1. Backs up the current build and commit to `~/.local/state/muse-switchboard/backups/` (the three
@@ -376,6 +377,14 @@ where two hubs list each other, never loops: calls from a hub don't fan out agai
 Each worker keeps its own settings: write access, browsers and allowed folders are enforced on the
 machine doing the work. The hub applies its own write and browser settings first, so remote work
 must pass both. Memory sharing stays on the hub.
+
+Workers follow the hub's updates right away. After the hub updates, it asks each worker that is
+behind (an older version, or a commit the worker hasn't installed) to update itself, once per hub
+version. The worker decides: it only updates when its own automatic updates are on, it is idle and
+it can update (no local changes), and never to a version it already rolled back. A worker that
+declines is asked again no sooner than 30 minutes later. `switchboard_providers` shows each
+worker's last answer under `fleet[].update`. `SWITCHBOARD_FLEET_UPDATE=0` on the hub turns this
+off; it defaults to the hub's own `SWITCHBOARD_AUTO_UPDATE`.
 
 A failed write task is never handed to a second agent (the first may have edited files), locally or
 across the fleet; the error says so. A browser task can hold a process slot until its ask or task

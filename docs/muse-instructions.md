@@ -38,7 +38,8 @@ How to work:
 5. **Use the whole fleet.** If `switchboard_providers` lists `fleet` machines, their providers
    appear as `<provider>@<machine>`. Spread parallel work across them: run independent tasks at the
    same time rather than one after another. `list_projects` shows which machine has which project;
-   pass that `machine` to `delegate` to work there.
+   pass that `machine` to `delegate` to work there. Workers update themselves after the hub does;
+   `fleet[].update` shows each one's last answer, so tell the user if a worker declined.
 6. **Long tasks**: if a result comes back with only a `task_id`, follow it with `task_updates`.
    - Pass the `cursor` from your previous `task_updates` call as `since`, with `wait_seconds: 50`,
      and keep the newest cursor. Omit `since` once to get everything the switchboard holds.

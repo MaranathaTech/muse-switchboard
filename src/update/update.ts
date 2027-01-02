@@ -72,6 +72,13 @@ export class Updater {
     return { version: JSON.parse(pkg).version, commit: (await this.git("rev-parse", ref)).slice(0, 12) };
   }
 
+  /** This checkout's commit (12 characters), or undefined when it is not a git checkout. */
+  async headCommit(): Promise<string | undefined> {
+    const top = await this.git("rev-parse", "--show-toplevel").catch(() => "");
+    if (!top || path.resolve(top) !== path.resolve(this.opts.appDir)) return undefined;
+    return (await this.git("rev-parse", "HEAD").catch(() => "")).slice(0, 12) || undefined;
+  }
+
   async lastUpdate(): Promise<UpdateStatus | undefined> {
     try {
       return JSON.parse(await readFile(this.statusFile, "utf8")) as UpdateStatus;

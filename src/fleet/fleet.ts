@@ -11,6 +11,7 @@ import { capText } from "../shared/limits.js";
 import { log } from "../shared/logger.js";
 import { VERSION } from "../shared/version.js";
 import type { PeerConfig } from "./store.js";
+import type { NudgePeer } from "./updates.js";
 
 export interface PeerCaller {
   /** `signal` cuts a long-poll short; callers that ignore it still work, just less promptly. */
@@ -144,6 +145,8 @@ export class Fleet {
   private refreshing?: Promise<void>;
   private lastGoodPeers: PeerConfig[] = [];
   private journalWrite: Promise<void> = Promise.resolve();
+  /** Each worker's update-nudge state, for switchboard_providers (set by the app). */
+  updateView?: (name: string) => unknown;
 
   constructor(private readonly opts: FleetOptions) {
     this.now = opts.now ?? Date.now;
@@ -243,8 +246,16 @@ export class Fleet {
       capacity: s.status?.machine.capacity,
       providers: s.status?.providers.filter((p) => p.installed).map((p) => `${p.id}@${s.peer.name}`),
       separateAccounts: !!s.peer.separateAccounts,
+      update: this.updateView?.(s.peer.name),
       error: s.error,
     }));
+  }
+
+  /** Workers that answered the last refresh, with a way to call their tools (update nudges). */
+  onlinePeers(): NudgePeer[] {
+    return [...this.states.values()].flatMap((s) =>
+      s.status ? [{ name: s.peer.name, version: s.status.machine.version, capacity: s.status.machine.capacity, call: (tool: string, args: Record<string, unknown>, signal?: AbortSignal) => this.client(s.peer).call(tool, args, signal) }] : [],
+    );
   }
 
   async projects() {

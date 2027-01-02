@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Fleet hubs ask their workers to update after the hub does, so the fleet follows within minutes
+  instead of each worker's six-hourly check. Each worker still decides: it updates only when its own
+  automatic updates are on, it is idle and it can update, at most once per hub version, and never
+  to a version it rolled back. `switchboard_providers` shows the result per worker;
+  `SWITCHBOARD_FLEET_UPDATE=0` turns it off (default: the hub's `SWITCHBOARD_AUTO_UPDATE`).
 - `send_message`: Muse can talk to a task while it runs.
   - The message runs as the next turn of the same session, on the same provider and model, with no
     failover mid-conversation. It works with claude, opencode, mtcode and openrouter; claude's `ask`

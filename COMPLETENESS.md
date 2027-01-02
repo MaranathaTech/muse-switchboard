@@ -32,6 +32,8 @@ Status of muse-switchboard as of 2026-12-31.
 - Hardening round 5 (tasks and fleet): time-based task cursors with reset, prompt remote cancel,
   coalesced digest saves with byte caps, worker session-id checks. Unit tested; not yet run against
   a real worker machine.
+- Fleet update nudges: a hub asks workers behind it to update (the worker's own settings decide),
+  once per hub commit. Tested with fake workers over real MCP HTTP; not yet run across machines.
 - Write-mode failover: fails over when the working tree is unchanged (fingerprinted before and after
   each attempt, round 21), stops when it changed; env opt-ins and headless are forced per request.
 - Round 21 (regressions from hardening): linear-time redaction, type-annotation-safe password rules,

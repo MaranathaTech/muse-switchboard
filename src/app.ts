@@ -6,6 +6,7 @@ import { Ledger } from "./ledger/ledger.js";
 import { MemoryIndex } from "./memories/memories.js";
 import { Fleet } from "./fleet/fleet.js";
 import { readFleet } from "./fleet/store.js";
+import { FleetUpdates } from "./fleet/updates.js";
 import { Catalog } from "./providers/catalog.js";
 import { scrubCapped, Semaphore } from "./shared/limits.js";
 import { looseTokens, scrub } from "./shared/redact.js";
@@ -16,6 +17,7 @@ import { Switchboard } from "./service.js";
 import { SettingsStore } from "./settings.js";
 import { TaskStore } from "./tasks/taskStore.js";
 import { Updater } from "./update/update.js";
+import { VERSION } from "./shared/version.js";
 
 /** Providers that drive the mtcode kit, which must always run headless. */
 const KIT_PROVIDERS: ReadonlySet<string> = new Set(["mtcode", "openrouter"]);
@@ -74,6 +76,7 @@ export interface App {
   router: Router;
   fleet: Fleet;
   updater: Updater;
+  fleetUpdates: FleetUpdates;
   tasks: TaskStore;
 }
 
@@ -131,9 +134,18 @@ export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvo
   const scratchDir = path.join(config.stateDir, "ask-scratch");
   await mkdir(scratchDir, { recursive: true, mode: 0o700 });
   const updater = new Updater({ appDir: config.appDir, stateDir: config.stateDir, enabled: config.selfUpdate, auto: config.autoUpdate });
+  const fleetUpdates = new FleetUpdates({
+    enabled: config.selfUpdate && (config.fleetUpdate ?? config.autoUpdate),
+    file: path.join(config.stateDir, "fleet-update.json"),
+    hubVersion: VERSION,
+    hubCommit: () => updater.headCommit(),
+    peers: () => fleet.onlinePeers(),
+  });
+  await fleetUpdates.load();
+  fleet.updateView = (name) => fleetUpdates.view(name);
   const memories = new MemoryIndex({ home: config.home, roots: config.roots, sources: config.memorySources, knownSecrets });
   const switchboard = new Switchboard({ ...config, scratchDir }, catalog, ledger, router, settings, tasks, memories, updater, fleet);
-  return { switchboard, catalog, ledger, router, fleet, updater, tasks };
+  return { switchboard, catalog, ledger, router, fleet, updater, fleetUpdates, tasks };
 }
 
 /** The state dir holds tasks, memories' digests and provider config: only this user may list or read it. */
