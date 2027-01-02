@@ -35,6 +35,8 @@ describe("service templates", () => {
     const xml = await readFile(out, "utf8");
     expect(xml).not.toMatch(/@[A-Z_]+@/);
     expect(xml).toContain("<string>/opt/homebrew/bin:/weird&amp;&lt;dir&gt;</string>");
+    // Background would throttle every AI CLI and the self-update tests, which then time out and roll back.
+    expect(xml).toMatch(/<key>ProcessType<\/key>\s*<string>Standard<\/string>/);
     const args = [...xml.matchAll(/<array>([\s\S]*?)<\/array>/g)][0][1].match(/<string>(.*?)<\/string>/g);
     expect(args).toEqual([
       "<string>/usr/bin/caffeinate</string>",

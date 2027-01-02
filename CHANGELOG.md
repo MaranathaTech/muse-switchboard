@@ -32,6 +32,9 @@ All notable changes to this project are documented here. The format follows
   hub and worker). It costs real requests.
 
 ### Fixed
+- macOS: the launchd agent no longer runs as a `Background` process. macOS throttled everything it
+  started about fivefold, so agents ran slowly and self-updates timed out in the tests and rolled
+  back. Updates do not touch the installed agent: run `scripts/install-service.sh` once on each Mac.
 - The service no longer exits at startup when `tailscale status --json` prints something that is not
   JSON, as the macOS app's CLI can. The Origin allow-list then keeps its `*.ts.net` default.
 - The test suite passes on Macs with the Tailscale app, where it made every self-update roll back.
