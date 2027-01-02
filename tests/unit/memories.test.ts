@@ -208,3 +208,28 @@ describe("dotfile symlinks for home sources (round 17)", () => {
     expect(ids).not.toContain("projects:app/CLAUDE.md");
   });
 });
+
+describe("symlinked memory files and project dirs in home sources (round 21)", () => {
+  let h: string;
+  beforeAll(async () => {
+    const base = await realpath(await mkdtemp(path.join(os.tmpdir(), "sb-mem21-")));
+    h = path.join(base, "home");
+    await put(path.join(base, "dotfiles/mem/deploy.md"), "---\nname: stowed-deploy\n---\nDeploy from main.\n");
+    await put(path.join(base, "dotfiles/mtproj/notes.md"), "---\nname: stowed-notes\n---\nRun tests.\n");
+    await put(path.join(h, ".ssh/id_x"), "-----BEGIN OPENSSH PRIVATE KEY-----\nk\n-----END OPENSSH PRIVATE KEY-----\n");
+    await mkdir(path.join(h, ".claude/projects/-w-a/memory"), { recursive: true });
+    await symlink(path.join(base, "dotfiles/mem/deploy.md"), path.join(h, ".claude/projects/-w-a/memory/deploy.md"));
+    await symlink(path.join(h, ".ssh/id_x"), path.join(h, ".claude/projects/-w-a/memory/key.md"));
+    await mkdir(path.join(h, ".local/share/mtcode/memory"), { recursive: true });
+    await symlink(path.join(base, "dotfiles/mtproj"), path.join(h, ".local/share/mtcode/memory/-w-b"));
+    await symlink(path.join(h, ".ssh"), path.join(h, ".local/share/mtcode/memory/-w-ssh"));
+  });
+
+  it("lists a symlinked memory file and a symlinked project dir, never ones into credential dirs", async () => {
+    const ids = (await new MemoryIndex({ home: h, roots: [], sources: "all" }).list({})).memories.map((m) => m.id);
+    expect(ids).toContain("claude:projects/-w-a/memory/deploy.md");
+    expect(ids).toContain("mtcode:-w-b/notes.md");
+    expect(ids).not.toContain("claude:projects/-w-a/memory/key.md");
+    expect(ids.some((id) => id.startsWith("mtcode:-w-ssh"))).toBe(false);
+  });
+});

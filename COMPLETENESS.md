@@ -30,8 +30,11 @@ Status of muse-switchboard as of 2026-12-31.
 - Hardening round 5 (tasks and fleet): time-based task cursors with reset, prompt remote cancel,
   coalesced digest saves with byte caps, worker session-id checks. Unit tested; not yet run against
   a real worker machine.
-- Write-mode failover stops after any started attempt (round 13); env opt-ins and headless are
-  forced per request.
+- Write-mode failover: fails over when the working tree is unchanged (fingerprinted before and after
+  each attempt, round 21), stops when it changed; env opt-ins and headless are forced per request.
+- Round 21 (regressions from hardening): linear-time redaction, type-annotation-safe password rules,
+  1.2.0 tokens kept with a warning, test collection limited to `tests/`, tailnet-narrowed Origin
+  list with an override.
 - Hardening round 17 (memories and state files): a bad fleet.json, journal or settings.json no
   longer stops the service; the state dir is 0700; note-style secret labels are redacted.
 - An adversarial review (2027-01-01) found 12 issues, and hardening rounds have found more; all are
@@ -43,7 +46,7 @@ Status of muse-switchboard as of 2026-12-31.
   real update (npm ci, build, full tests) ran in a sandbox clone. The systemd-run launch works on
   Linux; a live self-restart of the service and the macOS launch are untested.
 - Memory sharing (`list_memories`, `read_memory`): opt-in, redacted plus known-token scrub, no symlinks
-  or symlinked folders in projects, dotfile symlinks followed in home sources, inode-pinned reads
+  or symlinked folders in projects, dotfile symlinks (files, memory files and project folders) followed in home sources, inode-pinned reads
   (round 17). Verified live on 406
   real memories. Codex's SQLite memory store is not read (internal format; only `~/.codex/AGENTS.md`).
 - `mtcode` provider (the user's kit, headless): probed and answered through the live service.

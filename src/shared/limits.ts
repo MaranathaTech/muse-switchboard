@@ -6,6 +6,15 @@ export function capText(text: string, max = MAX_ANSWER_CHARS): string {
   return `${text.slice(0, max)}\n\n[truncated: the answer was ${text.length} characters; only the first ${max} are kept]`;
 }
 
+/**
+ * Cap first, then scrub: scrubbing is linear, but there is no point running it over text that is
+ * dropped. A margin past the cut lets a secret straddling it still be recognized.
+ */
+export function scrubCapped(text: string, scrubFn: (t: string) => string, max = MAX_ANSWER_CHARS): string {
+  if (text.length <= max) return scrubFn(text);
+  return `${scrubFn(text.slice(0, max + 1024)).slice(0, max)}\n\n[truncated: the answer was ${text.length} characters; only the first ${max} are kept]`;
+}
+
 /** Counts running CLI processes; waiters queue in order and give up when their signal aborts. */
 export class Semaphore {
   private free: number;

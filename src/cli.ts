@@ -7,7 +7,7 @@ import { Fleet } from "./fleet/fleet.js";
 import { checkPeerAddress, fleetFile, readFleet, writeFleet } from "./fleet/store.js";
 import { buildApp, createCliInvoker } from "./app.js";
 import { defaultStateDir, loadConfig, loadProviderConfig } from "./config.js";
-import { createHttpServer } from "./mcp/httpServer.js";
+import { createHttpServer, defaultOrigins } from "./mcp/httpServer.js";
 import { Catalog, type Lane } from "./providers/catalog.js";
 import { childEnv, type AttemptResult } from "./providers/command.js";
 import { log } from "./shared/logger.js";
@@ -23,8 +23,13 @@ const out = (line = ""): void => void process.stdout.write(line + "\n");
 
 async function serve(): Promise<void> {
   const config = await loadConfig();
+  if (config.tokenWarning) log.warn(config.tokenWarning);
   const app = await buildApp(config);
-  const server = createHttpServer(app.switchboard, { token: config.token, maxPromptChars: config.maxPromptChars });
+  const server = createHttpServer(app.switchboard, {
+    token: config.token,
+    maxPromptChars: config.maxPromptChars,
+    allowedOrigins: config.allowedOrigins ?? defaultOrigins(await tailnetSuffix()),
+  });
   const refresh = setInterval(() => {
     app.catalog.refresh().catch((err) => log.error("catalog refresh failed", { error: String(err) }));
   }, CATALOG_REFRESH_MS);
@@ -324,3 +329,15 @@ main().catch((err) => {
   log.error("fatal", { error: err instanceof Error ? err.message : String(err) });
   process.exit(1);
 });
+
+/** This machine's MagicDNS suffix (tailxxxx.ts.net), or undefined when Tailscale is missing or slow. */
+async function tailnetSuffix(): Promise<string | undefined> {
+  const status = tailscaleCli(["status", "--json"]).then(
+    (out) => {
+      const s = (JSON.parse(out) as { MagicDNSSuffix?: unknown }).MagicDNSSuffix;
+      return typeof s === "string" && s ? s : undefined;
+    },
+    () => undefined,
+  );
+  return Promise.race([status, new Promise<undefined>((r) => setTimeout(() => r(undefined), 3000).unref())]);
+}

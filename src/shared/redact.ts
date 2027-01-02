@@ -41,22 +41,33 @@ const TOKENS = [
 const REDACTED = "[redacted secret]";
 const KEY_WORDS = "secret|password|passwd|pass|passphrase|token|api_?key|private_?key|access_?key|auth";
 const ASSIGNMENT =
-  /\b([A-Za-z0-9_]*(?:SECRET|PASSWORD|PASSWD|PASS|PASSPHRASE|TOKEN|API_?KEY|PRIVATE_KEY|ACCESS_KEY|BEARER|AUTH)[A-Za-z0-9_]*)(\s*[=:]\s*)(?!\[redacted)(['"]?)([^\s'"]{8,})\3/gi;
+  /\b([A-Za-z0-9_]{0,60}?(?:SECRET|PASSWORD|PASSWD|PASS|PASSPHRASE|TOKEN|API_?KEY|PRIVATE_KEY|ACCESS_KEY|BEARER|AUTH)[A-Za-z0-9_]{0,40})(\s*[=:]\s*)(?!\[redacted)(['"]?)([^\s'"]{8,})\3/gi;
 // Password-family keys get a lower floor, but only when PASS is its own word in the key (db_password,
-// PASSWORD, smtp_pass), so "bypass: true" and "compass: north" stay intact.
+// PASSWORD, smtp_pass), so "bypass: true" and "compass: north" stay intact. The key starts at a word
+// start and its segments cannot overlap, so matching stays linear ("pass_pass_…" was cubic).
 const PASS_ASSIGNMENT =
-  /(?<![A-Za-z0-9])((?:[A-Za-z0-9]+_)*(?:PASSWORD|PASSWD|PASSPHRASE|PASS)(?:_[A-Za-z0-9_]*)?)(\s*[=:]\s*)(?!\[redacted)(['"]?)([^\s'"]{4,})\3/gi;
+  /(?<![A-Za-z0-9_])((?:[A-Za-z0-9]{1,30}_){0,4}(PASSWORD|PASSWD|PASSPHRASE|PASS)(_[A-Za-z0-9_]{0,40})?)(\s*[=:]\s*)(?!\[redacted)(['"]?)([^\s'"]{4,})\3/gi;
 // A dotted identifier such as `items.length;` is code, not a secret.
 const CODE_EXPRESSION = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+[;,)\]]*$/;
 // So is a call such as `getToken()` or `vault.read(name);`.
 const CODE_CALL = /^[A-Za-z_$][\w$.]*\([\w$.,\s'"]*\)[;,)\]]*$/;
 // Config placeholders name a secret without holding one: {env:X}, ${X}, ${{ secrets.X }}, $X.
 const PLACEHOLDER = /^(\{env:|\$\{|\{\{|\$[A-Za-z_])/;
+// A type in an annotation or a schema names a field's type, not its value: `password: string;`,
+// `password: &str`, `password: Option<String>`, `"password": "string"`.
+const TYPE_NAME =
+  /^&?(?:'[A-Za-z_]+\s*)?(?:mut\s*)?(?:string|str|String|number|int|integer|i32|i64|u32|u64|usize|float|f32|f64|double|bool|boolean|any|unknown|object|Object|char|bytes|Bytes|SecretString|SecretStr|null|undefined|void|Option<[^>]*>|Optional\[[^\]]*\]|Vec<u8>|\[u8\])(?:\[\])?\??[;:,)\]}>|]*$/;
+const NUMBER = /^-?\d+(?:\.\d+)?[;,)\]}]*$/;
+/** A value that is code, a placeholder or a type rather than a secret. */
+const notASecret = (value: string): boolean => {
+  const v = value.replace(/^["'`]+/, "").replace(/["'`]+([;:,)\]}>|]*)$/, "$1");
+  return CODE_EXPRESSION.test(v) || CODE_CALL.test(v) || PLACEHOLDER.test(v) || TYPE_NAME.test(v);
+};
 /** A key that only says "auth" (AuthenticationSchemes, authMode) is as often a setting as a secret. */
 const AUTH_ONLY_KEY = /auth/i;
 const STRONG_KEY = /SECRET|PASS|TOKEN|API_?KEY|PRIVATE_KEY|ACCESS_KEY|BEARER/i;
-const JSON_SECRET = new RegExp(`("[A-Za-z0-9_ -]*(?:${KEY_WORDS})[A-Za-z0-9_ -]*"\\s*:\\s*")([^"]{8,})"`, "gi");
-const SINGLE_QUOTED_SECRET = new RegExp(`('[A-Za-z0-9_ -]*(?:${KEY_WORDS})[A-Za-z0-9_ -]*'\\s*:\\s*')([^']{4,})'`, "gi");
+const JSON_SECRET = new RegExp(`("[A-Za-z0-9_ -]{0,60}?(?:${KEY_WORDS})[A-Za-z0-9_ -]{0,60}"\\s*:\\s*")([^"]{8,})"`, "gi");
+const SINGLE_QUOTED_SECRET = new RegExp(`('[A-Za-z0-9_ -]{0,60}?(?:${KEY_WORDS})[A-Za-z0-9_ -]{0,60}'\\s*:\\s*')([^']{4,})'`, "gi");
 const BEARER = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi;
 const BASIC = /\b(Authorization\s*:\s*Basic\s+)[A-Za-z0-9+/=]{8,}/gi;
 const COOKIE = /\b((?:Set-)?Cookie\s*:\s*)[^\r\n]+/gi;
@@ -75,7 +86,7 @@ const LABELED =
 // A GitHub token wrapped across a line break (the whole-token rule only sees one line).
 const WRAPPED_GITHUB = /(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_)([A-Za-z0-9_]{6,})\r?\n([A-Za-z0-9_]{4,})/g;
 // user:password@host, where the password may itself contain "@": everything up to the last "@" before the path.
-const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)([^\s/]+)@(?=[^\s@/]+)/gi;
+const URL_PASSWORD = /\b([a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]{1,256}:)([^\s/]{1,512})@(?=[^\s@/])/gi;
 
 /** Blank anything shaped like a credential before text leaves the machine. */
 export function redactSecrets(text: string): string {
@@ -90,16 +101,25 @@ export function redactSecrets(text: string): string {
     .replace(COOKIE, `$1${REDACTED}`)
     .replace(KEY_HEADER, `$1${REDACTED}`)
     .replace(AWS_SECRET, `$1${REDACTED}`)
-    .replace(PASS_ASSIGNMENT, `$1$2${REDACTED}`)
+    .replace(PASS_ASSIGNMENT, (all, key: string, _word: string, suffix: string | undefined, sep: string, q: string, value: string) => {
+      if (notASecret(value)) return all;
+      // password_reset_ttl: 3600, PASS_THRESHOLD = 0.75: a number under a key that goes on past the word.
+      if (suffix && NUMBER.test(value)) return all;
+      // Short values must look like a credential (a digit or a symbol), so "pass: none" stays.
+      if (value.length < 8 && !/[^A-Za-z]/.test(value)) return all;
+      return `${key}${sep}${REDACTED}`;
+    })
     .replace(ASSIGNMENT, (all, key: string, sep: string, q: string, value: string) => {
-      if (CODE_EXPRESSION.test(value) || CODE_CALL.test(value) || PLACEHOLDER.test(value)) return all;
+      if (notASecret(value)) return all;
       // Under an auth-only key, redact only values that look like credentials (they carry a digit).
       if (AUTH_ONLY_KEY.test(key) && !STRONG_KEY.test(key) && !/\d/.test(value)) return all;
       return `${key}${sep}${REDACTED}`;
     })
     .replace(URL_PASSWORD, `$1${REDACTED}@`)
     .replace(PROSE_PASSWORD, (all, word: string, gap: string, space: string, value: string) =>
-      value.includes("[redacted") || !/[^A-Za-z]/.test(value.replace(/[.,;!?)]+$/, "")) ? all : `${word}${gap}${space}${REDACTED}`,
+      value.includes("[redacted") || !/[^A-Za-z]/.test(value.replace(/[.,;!?)]+$/, "")) || notASecret(value)
+        ? all
+        : `${word}${gap}${space}${REDACTED}`,
     )
     .replace(LABELED, (all, label: string, sep: string, q: string, value: string) =>
       (!q && !/[:|=→]|->|\bis\b|\bwas\b/i.test(sep)) || value.includes("[redacted") || !/\d/.test(value) ||

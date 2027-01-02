@@ -280,7 +280,8 @@ export class Fleet {
     const handle = Symbol("remote-task");
     try {
       let r = await caller.call(req.mode === "ask" ? "ask" : "delegate", args, signal);
-      if (r.isError) return refused(state.peer.name, r.body);
+      // Refused before any task started: the worker's tree is as it was.
+      if (r.isError) return { ...refused(state.peer.name, r.body), treeUntouched: true };
       let view = r.body as TaskLike;
       taskId = view.task_id ?? view.id;
       if (taskId) {

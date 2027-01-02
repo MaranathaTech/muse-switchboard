@@ -39,10 +39,13 @@ describe("mergeProviders", () => {
 });
 
 describe("loadConfig", () => {
-  it("requires a strong token", async () => {
+  it("refuses short tokens and keeps older weak ones with a warning", async () => {
     await expect(loadConfig({ SWITCHBOARD_TOKEN: "short", SWITCHBOARD_CONFIG: "" })).rejects.toThrow(/SWITCHBOARD_TOKEN/);
     for (const weak of ["x".repeat(40), "ab".repeat(30), "0123456789abcdef 0123456789abcdef", "0123456789abcdefghijklmnopqrstu\u00e9"]) {
-      await expect(loadConfig({ SWITCHBOARD_TOKEN: weak, SWITCHBOARD_CONFIG: "" })).rejects.toThrow(/node dist\/cli\.js token/);
+      // Accepted by 1.2.0, so refusing them would roll back every upgrade: kept, with a warning to rotate.
+      const cfg = await loadConfig({ SWITCHBOARD_TOKEN: weak, SWITCHBOARD_CONFIG: "" });
+      expect(cfg.token).toBe(weak);
+      expect(cfg.tokenWarning).toMatch(/node dist\/cli\.js token/);
     }
   });
 

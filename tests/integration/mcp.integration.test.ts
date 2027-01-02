@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
@@ -5,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi, afterEach } from "vitest";
 import { buildApp, type App } from "../../src/app.js";
 import { mergeProviders, type AppConfig } from "../../src/config.js";
 import { createHttpServer } from "../../src/mcp/httpServer.js";
@@ -16,7 +17,12 @@ let app: App;
 let baseUrl: string;
 let root: string;
 
-async function start(writeProviders: AppConfig["writeProviders"], memorySources: AppConfig["memorySources"] = [], browsers: AppConfig["browsers"] = []) {
+async function start(
+  writeProviders: AppConfig["writeProviders"],
+  memorySources: AppConfig["memorySources"] = [],
+  browsers: AppConfig["browsers"] = [],
+  extra: Parameters<typeof fakeProviders>[0] = {},
+) {
   // macOS tmpdir is a symlink (/var -> /private/var); roots are always realpaths, as loadConfig makes them.
   root = await realpath(await mkdtemp(path.join(os.tmpdir(), "sb-root-")));
   await mkdir(path.join(root, "proj"));
@@ -56,6 +62,7 @@ async function start(writeProviders: AppConfig["writeProviders"], memorySources:
         surfer: { behavior: "ok", priority: 98, tier: "local", browser: { headless: { ask: ["--browse"] } } },
         sloth: { behavior: "slow", priority: 97, tier: "local" },
         resumable: { behavior: "claude-json", parser: "claude-json", priority: 4, tier: "subscription", resumeArgs: ["--resume", "{session}"] },
+        ...extra,
       }),
     ),
   };
@@ -507,5 +514,38 @@ describe("rejected-request logging under a flood", () => {
     const warns = parsed.filter((l) => l.msg === "rejected unauthenticated requests");
     expect(warns).toEqual([expect.objectContaining({ level: "warn", count: 12, suppressedLines: 7 })]);
     expect(lines.join("")).not.toContain("?i=");
+  });
+});
+
+describe("write failover after a quota error (round 21)", () => {
+  afterEach(() => new Promise<void>((r) => server.close(() => r())));
+
+  it("hands the task to the next agent when the first hit its quota before editing anything", async () => {
+    await start("all");
+    execFileSync("git", ["-C", path.join(root, "proj"), "init", "-q"]);
+    const client = await connect();
+    const { body } = await call(client, "delegate", { prompt: "edit", cwd: "proj", mode: "write" });
+    expect(body.outcome).toMatchObject({ ok: true, provider: "primary" });
+    expect(body.outcome.attempts.map((a: { lane: string; outcome: string }) => [a.lane, a.outcome])).toEqual([["limited", "quota"], ["primary", "ok"]]);
+    await client.close();
+  });
+
+  it("stops, with no second agent, when the first edited files before its quota error", async () => {
+    await start("all", [], [], { scribbler: { behavior: "edit-then-quota", priority: 0 } });
+    execFileSync("git", ["-C", path.join(root, "proj"), "init", "-q"]);
+    const client = await connect();
+    const { body } = await call(client, "delegate", { prompt: "edit", cwd: "proj", mode: "write" });
+    expect(body.outcome.ok).toBe(false);
+    expect(body.outcome.error).toMatch(/scribbler failed \(quota\).*partly edited/);
+    expect(body.outcome.attempts).toHaveLength(1);
+    await client.close();
+  });
+
+  it("fails over in a folder that is not a git repo", async () => {
+    await start("all");
+    const client = await connect();
+    const { body } = await call(client, "delegate", { prompt: "edit", cwd: "proj", mode: "write" });
+    expect(body.outcome).toMatchObject({ ok: true, provider: "primary" });
+    await client.close();
   });
 });

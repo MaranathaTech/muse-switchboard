@@ -199,12 +199,18 @@ function snippet(text: string, term: string, known: string[]): string {
   return scrub(text.slice(start, start + 240).replace(/\s+/g, " ").trim(), known);
 }
 
+// Only the home sources list with these, so a dotfile symlink is listed; memoryFile decides whether
+// its target may be read (a user-owned regular file outside NEVER_FOLLOW_INTO).
 async function dirs(dir: string): Promise<string[]> {
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-  return entries.filter((e) => e.isDirectory()).map((e) => e.name).sort();
+  const out: string[] = [];
+  for (const e of entries) {
+    if (e.isDirectory() || (e.isSymbolicLink() && (await stat(path.join(dir, e.name)).catch(() => null))?.isDirectory())) out.push(e.name);
+  }
+  return out.sort();
 }
 
 async function mdFiles(dir: string): Promise<string[]> {
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-  return entries.filter((e) => e.isFile() && e.name.endsWith(".md")).map((e) => e.name).sort();
+  return entries.filter((e) => (e.isFile() || e.isSymbolicLink()) && e.name.endsWith(".md")).map((e) => e.name).sort();
 }

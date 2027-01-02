@@ -161,6 +161,8 @@ export interface AttemptResult {
   failure?: AttemptFailure;
   error?: string;
   retryAfterMs?: number;
+  /** A fleet worker refused the task before starting it, so its tree is as it was. */
+  treeUntouched?: boolean;
 }
 
 function tail(text: string, chars = 1500): string {

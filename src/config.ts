@@ -6,7 +6,7 @@ import { MEMORY_SOURCES } from "./memories/memories.js";
 import { builtinProviders } from "./providers/builtins.js";
 import { BROWSERS, type Browser, type ProviderSpec, type Tier } from "./providers/types.js";
 import { STRATEGIES, type Strategy } from "./router/router.js";
-import { assertStrongToken } from "./shared/auth.js";
+import { checkServiceToken } from "./shared/auth.js";
 import { intEnv, listEnv } from "./shared/env.js";
 import { fleetFile } from "./fleet/store.js";
 import { resolveRoots } from "./shared/paths.js";
@@ -98,6 +98,10 @@ export function mergeProviders(overrides: Record<string, Record<string, unknown>
 
 export interface AppConfig {
   token: string;
+  /** Set when the token predates the current strength rules: logged at startup, never refused. */
+  tokenWarning?: string;
+  /** SWITCHBOARD_ALLOWED_ORIGINS: browser Origin hosts that may call, replacing the defaults. */
+  allowedOrigins?: string[];
   host: string;
   port: number;
   roots: string[];
@@ -215,12 +219,25 @@ export function defaultMachineName(hostname: string): string {
   return sanitizeName(hostname.replace(/\.local$/i, "").split(".")[0]);
 }
 
+/** "muse.example.com, *.corp.example": hosts (a pasted URL keeps only its host), lowercase. */
+export function parseAllowedOrigins(value: string | undefined): string[] | undefined {
+  if (value === undefined) return undefined;
+  return value
+    .split(",")
+    .map((v) => v.trim().toLowerCase())
+    .filter(Boolean)
+    .map((v) => (/^[a-z][a-z0-9+.-]*:\/\//.test(v) ? v.replace(/^[a-z][a-z0-9+.-]*:\/\//, "").split(/[/:?#]/)[0] : v));
+}
+
 export async function loadConfig(env: NodeJS.ProcessEnv = process.env): Promise<AppConfig> {
   const routing = await loadProviderConfig(env);
   const roots = listEnv(env, "ALLOWED_ROOTS");
+  const { token, warning: tokenWarning } = checkServiceToken("SWITCHBOARD_TOKEN", env.SWITCHBOARD_TOKEN);
   return {
     ...routing,
-    token: assertStrongToken("SWITCHBOARD_TOKEN", env.SWITCHBOARD_TOKEN),
+    token,
+    ...(tokenWarning ? { tokenWarning } : {}),
+    ...(env.SWITCHBOARD_ALLOWED_ORIGINS ? { allowedOrigins: parseAllowedOrigins(env.SWITCHBOARD_ALLOWED_ORIGINS) } : {}),
     host: env.SWITCHBOARD_HOST || "127.0.0.1",
     port: intEnv(env, "SWITCHBOARD_PORT", 8790, 1),
     roots: await resolveRoots(roots.length ? roots : [os.homedir()]),

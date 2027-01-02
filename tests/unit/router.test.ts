@@ -32,6 +32,7 @@ function setup(
   responses: Record<string, AttemptResult | AttemptResult[]> = {},
   strategy: Strategy = "free_first",
   taskPriority: Record<string, string[]> = {},
+  treeFingerprint?: (cwd: string) => Promise<string | undefined>,
 ) {
   let t = Date.parse("2026-12-31T10:00:00Z");
   const now = () => t;
@@ -44,6 +45,7 @@ function setup(
     maxAttempts: 4,
     strategy: () => strategy,
     taskPriority: () => taskPriority,
+    treeFingerprint,
     now,
     invoke: async (lane) => {
       calls.push(lane.key);
@@ -466,5 +468,46 @@ describe("write and agent failover", () => {
     const { router, calls } = setup([laneFor(a), laneFor(b)], { a: { ok: false, failure: "quota", error: "429" } });
     expect(await router.run(req(), signal())).toMatchObject({ ok: true, provider: "b" });
     expect(calls).toEqual(["a", "b"]);
+  });
+});
+
+describe("write failover when the tree is untouched (round 21)", () => {
+  const a = spec("a", { priority: 1 });
+  const b = spec("b", { priority: 2 });
+  const fixed = (fp: string | undefined) => async () => fp;
+
+  it("fails over on quota, auth, unsupported and timeout when the first agent changed nothing", async () => {
+    for (const failure of ["quota", "auth", "unsupported", "timeout"] as const) {
+      const { router, calls } = setup([laneFor(a), laneFor(b)], { a: { ok: false, failure, error: "429" } }, "free_first", {}, fixed("same"));
+      expect(await router.run(req({ mode: "write" }), signal()), failure).toMatchObject({ ok: true, provider: "b" });
+      expect(calls, failure).toEqual(["a", "b"]);
+    }
+  });
+
+  it("stops when the tree changed, or when it could not be fingerprinted", async () => {
+    let n = 0;
+    const changing = async () => `state-${n++}`;
+    for (const fp of [changing, fixed(undefined)]) {
+      const { router, calls } = setup([laneFor(a), laneFor(b)], { a: { ok: false, failure: "quota", error: "429" } }, "free_first", {}, fp);
+      const res = await router.run(req({ mode: "write" }), signal());
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/partly edited/);
+      expect(calls).toEqual(["a"]);
+    }
+  });
+
+  it("treats a plain error on an untouched tree like read-only agent mode: no failover, no partly-edited warning", async () => {
+    const { router, calls } = setup([laneFor(a), laneFor(b)], { a: { ok: false, failure: "error", error: "boom" } }, "free_first", {}, fixed("same"));
+    const res = await router.run(req({ mode: "write" }), signal());
+    expect(res).toMatchObject({ ok: false, error: "boom" });
+    expect(calls).toEqual(["a"]);
+  });
+
+  it("fails over from a remote write the worker refused before starting", async () => {
+    const r1 = { ...laneFor(spec("claude@mac", { priority: 1 })), peer: "mac" };
+    const r2 = { ...laneFor(spec("codex@mac", { priority: 2 })), peer: "mac" };
+    const { router, calls } = setup([r1, r2], { "claude@mac": { ok: false, failure: "quota", error: "mac: usage limit", treeUntouched: true } });
+    expect(await router.run(req({ mode: "write", machine: "mac", remoteCwd: "proj" }), signal())).toMatchObject({ ok: true, provider: "codex@mac" });
+    expect(calls).toEqual(["claude@mac", "codex@mac"]);
   });
 });

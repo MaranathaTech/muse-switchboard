@@ -84,10 +84,13 @@ scripts/              self-update.sh (backup, ff-merge, ci, build, test, restart
   - `unavailable` (binary missing) cools down the provider for 10 minutes.
   - `timeout` (ask mode only) cools down the lane for 30 minutes.
   - `error` gets no cooldown. It fails over in ask mode only.
-  - **Write mode never fails over** except on `unavailable` (the agent never started): the first agent
-    may have edited files. Every other failure still applies its cooldown, then the task ends with an
-    error saying the tree may be partly edited. This holds for fleet lanes too. Read-only agent mode
-    keeps failing over (except on `error`).
+  - **Write mode fails over only when the tree is untouched:** on `unavailable` (the agent never
+    started), or when `treeFingerprint` (`shared/tree.ts`: git HEAD, status and the size and mtime of
+    each changed path; an mtime walk outside git) is the same before and after the failed attempt.
+    Then it behaves like read-only agent mode (fails over, except on `error`). If the tree changed,
+    or could not be fingerprinted, the task ends with an error saying the tree may be partly edited.
+    A fleet write fails over only when the worker refused it before starting (`treeUntouched`).
+    Read-only agent mode keeps failing over (except on `error`).
 - `classifyFailure` is only applied to runs that already failed, so model text that mentions "rate
   limit" cannot trigger it. In agent and write modes it reads only the parsed error and stderr, never
   the agent's own account of its work on stdout.

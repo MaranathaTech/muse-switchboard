@@ -290,6 +290,14 @@ echo "   credential prompt, then list its tools.\""
 echo "Then paste the short prompt in docs/muse-orchestrator-prompt.md into Muse as a saved instruction;"
 echo "it tells Muse to fetch the full, self-updating brief from the switchboard."
 echo "The token is SWITCHBOARD_TOKEN in $ENV_FILE. Only enter it in Muse's secure credential prompt."
+# A token kept from an older install may predate the strength rules: the service still runs with it.
+if ! env_value SWITCHBOARD_TOKEN | node -e '
+  let t = ""; process.stdin.on("data", (d) => (t += d)).on("end", () =>
+    import(process.argv[1]).then((m) => { try { m.assertStrongToken("SWITCHBOARD_TOKEN", t.trim()); } catch { process.exit(1); } }));
+' "$APP_DIR/dist/shared/auth.js"; then
+  echo "Warning: SWITCHBOARD_TOKEN in $ENV_FILE is weak. Replace it with the output of: node dist/cli.js token"
+  echo "then restart the service and give Muse the new token."
+fi
 
 CLIP=""
 if command -v pbcopy >/dev/null 2>&1; then CLIP="pbcopy"

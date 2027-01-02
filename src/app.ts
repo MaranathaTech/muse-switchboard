@@ -6,8 +6,9 @@ import { MemoryIndex } from "./memories/memories.js";
 import { Fleet } from "./fleet/fleet.js";
 import { readFleet } from "./fleet/store.js";
 import { Catalog } from "./providers/catalog.js";
-import { capText, Semaphore } from "./shared/limits.js";
+import { scrubCapped, Semaphore } from "./shared/limits.js";
 import { looseTokens, scrub } from "./shared/redact.js";
+import { treeFingerprint } from "./shared/tree.js";
 import { buildCommand, childEnv, interpretProcess, runProcess, type AttemptResult } from "./providers/command.js";
 import { Router, type Invoke } from "./router/router.js";
 import { Switchboard } from "./service.js";
@@ -89,10 +90,11 @@ export async function buildApp(config: AppConfig, invoke: Invoke = createCliInvo
       const known = await knownSecrets();
       return {
         ...r,
-        text: r.text === undefined ? undefined : capText(scrub(r.text, known)),
-        error: r.error === undefined ? undefined : capText(scrub(r.error, known), 20_000),
+        text: r.text === undefined ? undefined : scrubCapped(r.text, (t) => scrub(t, known)),
+        error: r.error === undefined ? undefined : scrubCapped(r.error, (t) => scrub(t, known), 20_000),
       };
     },
+    treeFingerprint,
     tierOrder: config.tierOrder,
     maxAttempts: config.maxAttempts,
     strategy: () => settings.get().strategy,

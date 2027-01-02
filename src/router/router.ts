@@ -89,6 +89,8 @@ export interface RouterOptions {
   attemptTimeoutMs?: Partial<Record<Mode, number>>;
   /** Limits local CLI processes across all tasks (fanout included); fleet lanes run on their worker. */
   slots?: Semaphore;
+  /** A write attempt's working tree before and after; equal means the agent changed nothing. */
+  treeFingerprint?: (cwd: string) => Promise<string | undefined>;
   now?: () => number;
 }
 
@@ -203,6 +205,7 @@ export class Router {
 
       ledger.recordStart(lane.key);
       if (lane.quotaKey !== lane.key) ledger.recordStart(lane.quotaKey);
+      const before = req.mode === "write" && !lane.peer ? await this.fingerprint(req.cwd) : undefined;
       const result = await this.attempt(lane, req, signal, () => report("waiting-for-slot", lane), () => report("trying", lane));
       last = result;
 
@@ -226,9 +229,11 @@ export class Router {
 
       if (failure === "aborted") break;
       // A write attempt may already have changed files: never hand the same tree to a second agent unless
-      // the first one never started. The cooldown above still routes new tasks elsewhere. Read-only agent
-      // mode changes nothing, so it keeps failing over (except on a plain error, as before).
-      if (req.mode === "write" && failure !== "unavailable") {
+      // the first one never started, or the tree is exactly as it was (a 429 before any edit). The cooldown
+      // above still routes new tasks elsewhere. An untouched tree fails over like read-only agent mode.
+      const untouched = req.mode === "write" && failure !== "unavailable" &&
+        (result.treeUntouched === true || (before !== undefined && before === (await this.fingerprint(req.cwd))));
+      if (req.mode === "write" && failure !== "unavailable" && !untouched) {
         return done({
           ok: false,
           sessionId: result.sessionId,
@@ -236,12 +241,12 @@ export class Router {
           error: `${lane.key} failed (${failure}): ${result.error ?? failure}. The working tree may be partly edited by ${lane.provider.id}; check it before delegating again.`,
         });
       }
-      if (failure === "error" && req.mode === "agent") break;
+      if (failure === "error" && req.mode !== "ask") break;
       if (signal.aborted) break;
       if (index < lanes.length - 1 && attempts.length < maxAttempts) report("failed-over", lane);
     }
 
-    if (last?.failure === "aborted" || (last?.failure === "error" && req.mode === "agent")) {
+    if (last?.failure === "aborted" || (last?.failure === "error" && req.mode !== "ask")) {
       return done({ ok: false, error: last.error, sessionId: last.sessionId });
     }
     return done({
@@ -249,6 +254,14 @@ export class Router {
       ...(last?.retryAfterMs ? { retryAfterMs: last.retryAfterMs } : {}),
       error: `All ${attempts.length} attempts failed: ${attempts.map((a) => `${a.lane} (${a.outcome})`).join(", ")}`,
     });
+  }
+
+  private async fingerprint(cwd: string): Promise<string | undefined> {
+    try {
+      return await this.opts.treeFingerprint?.(cwd);
+    } catch {
+      return undefined;
+    }
   }
 
   private async attempt(lane: Lane, req: RouteRequest, signal: AbortSignal, onWait: () => void, onStart: () => void): Promise<AttemptResult> {

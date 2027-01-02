@@ -250,7 +250,7 @@ export class TaskStore {
       id: randomUUID(),
       kind: spec.kind,
       status: "queued",
-      summary: redactSecrets(spec.summary).slice(0, 200),
+      summary: redactSecrets(spec.summary.slice(0, 400)).slice(0, 200),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       seq: 0,

@@ -165,3 +165,67 @@ describe("markdown layouts in memories (round 17)", () => {
     ]) expect(redactSecrets(text), text).toBe(text);
   });
 });
+
+describe("round 21: type annotations and numbers in code answers", () => {
+  it("leaves field types, schema types and numeric settings alone", () => {
+    const code = [
+      "  password: string;",
+      "type Creds = { user: string; password: string }",
+      "def login(username: str, password: str):",
+      "fn auth(password: &str) -> bool {",
+      "let password: String = read_line();",
+      "struct Login { password: String, user: String }",
+      "  password?: Option<String>,",
+      '{ "type": "object", "properties": { "password": "string" } }',
+      "PASS_THRESHOLD = 0.75",
+      "password_reset_ttl: 3600",
+      "pass: none",
+    ];
+    for (const line of code) expect(redactSecrets(line), line).toBe(line);
+  });
+
+  it("still redacts real passwords", () => {
+    for (const line of ['password: "Hunter2x9!"', "PASSWORD=s3cr3tP@ss", "pass: 9f8e7d6c5b4a", "db_password: hunterhunter", "smtp_pass=ab3$"]) {
+      const out = redactSecrets(line);
+      expect(out, line).toContain("[redacted secret]");
+      expect(out).not.toMatch(/Hunter2x9|s3cr3tP@ss|9f8e7d6c5b4a|hunterhunter|ab3\$/);
+    }
+  });
+});
+
+describe("round 21: no pattern is super-linear", () => {
+  const SIZE = 100_000;
+  const prefixes = [
+    "pass_", "PASS_", "pass", "a_", "_", "a", "aa=", "x=", "password ", "password: ", "password is x ", "pin is ",
+    "token ", "token_", "tokentoken", "**Password:** ", "| password ", "api key ", "secret ", "aws_secret_access_key=",
+    '"password":"', "'token':'", '"token', "'token", "Bearer ", "Authorization: Basic ", "Cookie: ", "x-api-key: ",
+    "sk-", "ab-", "https://a:", "a://b:c@", "a://b:", "eyJaaaaaaaaa.", "MII", `${"A".repeat(64)}\n`, "ghp_aaaaaaa\n",
+    "1000.", "-----BEGIN PRIVATE KEY-----", " is ", "db_", "a:b:", "=",
+  ];
+  const starts = ["", '"', "'", "a://", "x_", "password "];
+  it("redacts 100 KB of hostile text per input in well under 200 ms", () => {
+    let worst = { ms: 0, input: "" };
+    for (const start of starts) {
+      for (const p of prefixes) {
+        const text = (start + p.repeat(Math.ceil(SIZE / p.length))).slice(0, SIZE);
+        const t = performance.now();
+        redactSecrets(text);
+        const ms = performance.now() - t;
+        if (ms > worst.ms) worst = { ms, input: JSON.stringify(start + p) };
+      }
+    }
+    expect(worst.ms, `slowest: ${worst.input}`).toBeLessThan(200);
+  });
+});
+
+describe("scrubCapped (round 21)", () => {
+  it("caps before scrubbing but still catches a secret that straddles the cut", async () => {
+    const { scrubCapped } = await import("../../src/shared/limits.js");
+    const secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB";
+    const text = `${"a ".repeat(50)}${secret}${" b".repeat(200)}`;
+    const out = scrubCapped(text, redactSecrets, 110);
+    expect(out).not.toContain("ghp_0123");
+    expect(out).toMatch(/\[truncated: the answer was \d+ characters; only the first 110 are kept\]/);
+    expect(scrubCapped("short ghp_0123456789abcdefghijklmnopqrstuvwxyzAB", redactSecrets, 110)).toBe("short [redacted secret]");
+  });
+});

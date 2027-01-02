@@ -19,6 +19,12 @@ process.stdin.on("end", () => {
     case "claude-json":
       process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: `json: ${input.trim()}`, session_id: "sess-1", total_cost_usd: 0 }));
       return;
+    case "edit-then-quota":
+      // Edits the tree (in write mode only), then fails as a rate-limited CLI would.
+      if (rest.includes("--write")) writeFileSync("agent-edit.txt", "half done\n");
+      process.stderr.write("Error: 429 Too Many Requests. Please retry after 30s\n");
+      process.exit(1);
+      return;
     case "quota":
       process.stderr.write("Error: 429 Too Many Requests. Please retry after 30s\n");
       process.exit(1);

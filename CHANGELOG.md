@@ -6,7 +6,27 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Regressions from the hardening rounds (round 21):
+  - Self-update no longer rolls back whenever an agent worktree sits under `.claude/` in the
+    checkout: a `vitest.config.ts` limits the suite to `tests/`, and `.claude/` is ignored by git.
+  - Write tasks fail over again when the first agent hits its quota, or fails to sign in, before
+    changing anything. The working tree is fingerprinted before and after each write attempt; only a
+    changed (or unreadable) tree stops the task with the "partly edited" error.
+  - Code answers keep their type annotations: `password: string;`, `password: &str`, `"password":
+    "string"`, `PASS_THRESHOLD = 0.75` and `password_reset_ttl: 3600` are no longer redacted.
+    Short password values need a digit or symbol.
+  - A token accepted by 1.2.0 (32+ characters) that fails the newer shape rules no longer stops the
+    service, which rolled back every upgrade: it starts with a warning to rotate it. Setup warns too.
+  - Symlinked memory files and project folders in the home sources (dotfile managers) are listed.
+
 ### Security
+- Redaction could take minutes on crafted text ("pass_" repeated: cubic; URL and key rules:
+  quadratic), blocking the whole service; a hostile prompt, worker answer or memory file could hang
+  it. Every key and scheme quantifier is now bounded; 100 KB of hostile input takes about 20 ms at
+  worst. Answers are capped before they are scrubbed, and the task summary is cut before redaction.
+- The Origin allow-list narrows to this machine's tailnet when Tailscale reports its suffix, logs the
+  rejected host, and takes `SWITCHBOARD_ALLOWED_ORIGINS` to replace the defaults.
 - Setup, install and publishing (hardening round 19):
   - Another app's Funnel (on another port, or 443 for another backend) no longer makes setup publish the
     switchboard on the internet, and no longer fails a tailnet-only publish. Only port 443's `/` handler

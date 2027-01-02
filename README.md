@@ -306,7 +306,8 @@ Environment (`~/.config/muse-switchboard/env` for the service):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SWITCHBOARD_TOKEN` | required | Bearer token: at least 32 printable ASCII characters, no spaces, at least 10 distinct (`node dist/cli.js token`) |
+| `SWITCHBOARD_TOKEN` | required | Bearer token from `node dist/cli.js token`. Fewer than 32 characters is refused. A longer one that has spaces, non-ASCII or fewer than 10 distinct characters (allowed by 1.2.0) still works, with a startup warning to rotate it |
+| `SWITCHBOARD_ALLOWED_ORIGINS` | loopback and this tailnet | Browser `Origin` hosts that may call, comma-separated, `*.x` for subdomains; replaces the defaults |
 | `SWITCHBOARD_HOST` / `SWITCHBOARD_PORT` | `127.0.0.1` / `8790` | Listen address. Keep it on loopback; Tailscale Serve/Funnel proxies to it |
 | `ALLOWED_ROOTS` | `$HOME` | Comma-separated directories `delegate` may work in |
 | `SWITCHBOARD_MACHINE_NAME` | hostname | This machine's name in a fleet |
@@ -449,7 +450,11 @@ What the switchboard enforces:
 - **Values that look like flags are refused.** A model or session id starting with `-` never
   reaches a CLI.
 - **Browsers from other sites are refused.** A request carrying an `Origin` header that is not
-  loopback or `*.ts.net` gets a 403. Muse, curl and fleet hubs send no `Origin` and are unaffected.
+  loopback or this machine's tailnet (`*.<tailnet>.ts.net`, read from `tailscale status` at start;
+  any `*.ts.net` when Tailscale does not answer) gets a 403, and the log line names the rejected
+  host. Muse, curl and fleet hubs send no `Origin` and are unaffected. If a connector does send one,
+  set `SWITCHBOARD_ALLOWED_ORIGINS` to the hosts to allow (comma-separated, `*.example.com` for
+  subdomains); it replaces the defaults.
 - **`/health` says little without the token.** It returns `ok` and the version to anyone who can
   reach it; task counts need the bearer token. Logs record paths, never query strings, and a flood
   of bad tokens is summarized once a minute.

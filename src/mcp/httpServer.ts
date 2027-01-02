@@ -14,18 +14,30 @@ export interface HttpOptions {
   /** Window for 401 logging: one summary warn per window, and at most rejectLogLines request lines. */
   rejectLogWindowMs?: number;
   rejectLogLines?: number;
+  /** Origin hosts browsers may call from ("*.x" matches subdomains); defaultOrigins() when unset. */
+  allowedOrigins?: string[];
 }
 
-/** Browsers send Origin; only pages on this machine or the tailnet may call. No Origin (Muse, curl) is allowed. */
-function originAllowed(origin: string | undefined): boolean {
-  if (origin === undefined) return true;
-  let host: string;
+/** Loopback plus this machine's tailnet, or any tailnet when its MagicDNS suffix is not known. */
+export function defaultOrigins(tailnetSuffix: string | undefined): string[] {
+  const suffix = tailnetSuffix?.replace(/\.$/, "").toLowerCase();
+  return ["localhost", "127.0.0.1", "[::1]", suffix && /\.ts\.net$/.test(suffix) ? `*.${suffix}` : "*.ts.net"];
+}
+
+function originHost(origin: string): string | undefined {
   try {
-    host = new URL(origin).hostname.toLowerCase();
+    return new URL(origin).hostname.toLowerCase();
   } catch {
-    return false;
+    return undefined;
   }
-  return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host.endsWith(".ts.net");
+}
+
+/** Browsers send Origin; only pages on allowed hosts may call. No Origin (Muse, curl) is allowed. */
+export function originAllowed(origin: string | undefined, allowed: string[] = defaultOrigins(undefined)): boolean {
+  if (origin === undefined) return true;
+  const host = originHost(origin);
+  if (!host) return false;
+  return allowed.some((a) => (a.startsWith("*.") ? host.endsWith(a.slice(1)) : host === a));
 }
 
 /** Counts 401s per window so a flood cannot fill the log: capped request lines, one summary warn. */
@@ -72,6 +84,8 @@ function rpcOne(msg: unknown): string | undefined {
 
 export function createHttpServer(sb: Switchboard, opts: HttpOptions): Server {
   const rpcs = new WeakMap<ServerResponse, string>();
+  const rejectedOrigins = new WeakMap<ServerResponse, string>();
+  const allowedOrigins = opts.allowedOrigins ?? defaultOrigins(undefined);
   const rejects = new RejectLog(opts.rejectLogWindowMs ?? 60_000, opts.rejectLogLines ?? 60);
   const authorized = (req: IncomingMessage) => {
     const token = bearerToken(req);
@@ -101,7 +115,10 @@ export function createHttpServer(sb: Switchboard, opts: HttpOptions): Server {
   }
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (!originAllowed(req.headers.origin)) throw new HttpError(403, "Origin not allowed");
+    if (!originAllowed(req.headers.origin, allowedOrigins)) {
+      rejectedOrigins.set(res, (originHost(req.headers.origin ?? "") ?? "(invalid)").slice(0, 100));
+      throw new HttpError(403, "Origin not allowed");
+    }
     const url = new URL(req.url ?? "/", "http://switchboard");
     if (url.pathname === "/health" && req.method === "GET") {
       // The version stays public: released updaters read it without a token to confirm an upgrade.
@@ -133,6 +150,7 @@ export function createHttpServer(sb: Switchboard, opts: HttpOptions): Server {
         ms: Date.now() - started,
         rpc: rpcs.get(res),
         claimedPeer: typeof claimedPeer === "string" ? claimedPeer.slice(0, 200) : undefined,
+        rejectedOrigin: rejectedOrigins.get(res),
       });
     });
     route(req, res).catch((err: unknown) => {
